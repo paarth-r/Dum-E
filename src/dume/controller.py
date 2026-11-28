@@ -27,6 +27,12 @@ from dume.kinematics import Kinematics
 from dume.planning import StraightLinePlanner, Trajectory
 from dume.poses import HOME_JOINTS, PoseStore
 
+# Below this filtered pivot speed (m/s) with no translation input, the velocity jog holds the
+# arm joints exactly instead of running IK (see _velocity_jog).
+_IDLE_VEL = 1e-4
+# SQUEEZE-mode trigger travel that ends a gripper hold (see hold_gripper).
+_GRIP_HOLD_RELEASE = 0.05
+
 
 @dataclass
 class Telemetry:
@@ -81,6 +87,10 @@ class Controller:
         self.wrist_roll_cmd = 0.0  # user-owned roll joint (deg)
         self.target_pose: np.ndarray | None = None
         self.gripper_cmd = 0.0
+        # SQUEEZE-mode gripper hold: keep gripper_cmd as-is until the trigger actually moves
+        # (set by hold_gripper(), e.g. after a macro), instead of snapping to the trigger.
+        self._gripper_hold = False
+        self._gripper_hold_rt: float | None = None
         # Internal *commanded* joint reference. Control integrates and slews from this, NOT from
         # the measured joints, so noisy servo feedback never leaks into the command stream (the
         # root cause of teleop jitter). Re-synced to measured only on start / mode-switch / re-zero.
@@ -106,6 +116,17 @@ class Controller:
         self.q_ref = q.copy()  # commanded reference starts at the measured config
         self._prev_vel = np.zeros(6)
 
+    def hold_gripper(self) -> None:
+        """Keep the current gripper command until the user moves the trigger.
+
+        In SQUEEZE mode the trigger *is* the jaw position, so without this the jaw would snap to
+        wherever the (probably released) trigger sits the moment control resumes — e.g. dropping
+        whatever a macro just closed on. The hold ends once the trigger travels more than
+        ``_GRIP_HOLD_RELEASE`` from where it was when control resumed. RATE mode already holds.
+        """
+        self._gripper_hold = True
+        self._gripper_hold_rt = None
+
     def stop(self) -> None:
         self.arm.disconnect()
 
@@ -124,8 +145,14 @@ class Controller:
         c = self.config
         if self._joint_target is None:
             if self.gripper_mode is GripperMode.SQUEEZE:
-                # RT position IS the openness: released -> closed (default), squeezed -> open.
-                self.gripper_cmd = c.gripper_closed + cmd.rt * (c.gripper_open - c.gripper_closed)
+                if self._gripper_hold:
+                    if self._gripper_hold_rt is None:
+                        self._gripper_hold_rt = cmd.rt  # trigger position when control resumed
+                    elif abs(cmd.rt - self._gripper_hold_rt) > _GRIP_HOLD_RELEASE:
+                        self._gripper_hold = False
+                if not self._gripper_hold:
+                    # RT position IS the openness: released -> closed (default), squeezed -> open.
+                    self.gripper_cmd = c.gripper_closed + cmd.rt * (c.gripper_open - c.gripper_closed)
             else:  # RATE: LT opens, RT closes, integrated.
                 self.gripper_cmd = float(
                     np.clip(
@@ -231,19 +258,31 @@ class Controller:
         leash = c.pivot_leash_m * speed
         if dist > leash:
             candidate = achieved_pivot + lead * (leash / dist)
-        self._pivot_target = candidate
-        # Damped least-squares position IK over pan/lift/elbow, seeded from the reference, with
-        # joint-limit avoidance so it can't fold a joint into its limit and lock there.
-        q_pos = self.kin_pos.ik_position_dls(
-            ref[:3],
-            self._pivot_target,
-            damping=c.dls_damping,
-            limits=self.pos_joint_limits,
-            limit_margin_deg=c.ik_limit_margin_deg,
-            limit_gain=c.ik_limit_gain,
-            neutral_deg=HOME_JOINTS[:3],
-            posture_gain=c.ik_posture_gain,
-        )
+        idle = not np.any(cmd.lin) and float(np.max(np.abs(self._filt_lin))) < _IDLE_VEL
+        if idle:
+            # No translation asked for and the velocity filter has bled out: hold pan/lift/elbow
+            # exactly where they are. The IK below is not a pure tracker — its joint-limit push
+            # and posture bias move joints even at zero command, so a pose parked near a limit
+            # (a stow macro's folded end pose, a hand-placed setpoint) would otherwise "unfold"
+            # on its own as soon as control resumed. Re-anchor the pivot target on the arm so the
+            # next jog starts from here, not from wherever the target had drifted.
+            self._filt_lin = np.zeros(3)
+            self._pivot_target = achieved_pivot.copy()
+            q_pos = ref[:3].copy()
+        else:
+            self._pivot_target = candidate
+            # Damped least-squares position IK over pan/lift/elbow, seeded from the reference,
+            # with joint-limit avoidance so it can't fold a joint into its limit and lock there.
+            q_pos = self.kin_pos.ik_position_dls(
+                ref[:3],
+                self._pivot_target,
+                damping=c.dls_damping,
+                limits=self.pos_joint_limits,
+                limit_margin_deg=c.ik_limit_margin_deg,
+                limit_gain=c.ik_limit_gain,
+                neutral_deg=HOME_JOINTS[:3],
+                posture_gain=c.ik_posture_gain,
+            )
 
         # Wrist joints jogged directly (D-pad), rate-limited by wrist_speed, clamped to limits.
         self.wrist_flex_cmd = float(

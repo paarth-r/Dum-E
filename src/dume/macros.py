@@ -63,6 +63,13 @@ class MacroStore:
         self._macros[macro.key] = macro
         self.save_to_disk()
 
+    def by_name(self, name: str) -> Macro | None:
+        """The macro called ``name`` (whatever digit it is bound to), or None."""
+        for m in self._macros.values():
+            if m.name == name:
+                return m
+        return None
+
     def items(self) -> list[tuple[str, Macro]]:
         return sorted(self._macros.items())
 
@@ -158,7 +165,10 @@ def play_macro(dume, macro: Macro, *, abort=None) -> bool:
                 if sleep > 0:
                     time.sleep(sleep)
 
-    # Hold wherever we ended (completion or abort): gripper + all velocity-jog state.
+    # Hold wherever we ended (completion or abort): gripper + all velocity-jog state. With the
+    # sticks centred the velocity jog then holds these joints exactly (no IK settling), and the
+    # gripper keeps the macro's last value until the trigger is actually moved.
     ctl.gripper_cmd = float(ctl.q_ref[5])
     ctl._sync_to_joints(ctl.q_ref.copy())
+    ctl.hold_gripper()
     return ok

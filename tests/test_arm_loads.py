@@ -74,6 +74,7 @@ def test_drive_mode_guard_names_the_inverted_motor():
 def test_pybullet_arm_loads_hold_gravity():
     """Holding a pose under physics, the applied motor torque on shoulder_lift is non-zero and
     has the sign of the modelled gravity torque — the sim is a truth source for the estimator."""
+    pytest.importorskip("pybullet")
     from dume.kinematics import Kinematics
     from dume.poses import HOME_JOINTS
     from dume.sim_world import PyBulletArm, SimRenderer

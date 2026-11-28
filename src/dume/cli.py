@@ -8,6 +8,7 @@
     dume record                 record a hand-guided macro onto a digit key (played in `run`)
     dume goto X Y Z R P Y       move to an absolute pose (metres, radians)
     dume feel [--log F.csv]     live per-joint load / modelled gravity / residual readout
+    dume shell (or bare dume)   load lerobot once, then run any of the above at a prompt
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
+from dume._loading import loading
 from dume.config import ControllerConfig
 
 
@@ -35,15 +37,24 @@ def cmd_find_port(args) -> int:
 
 
 def cmd_calibrate(args) -> int:
+    from dume.arm import resolve_serial_port
+
     cfg = ControllerConfig()
-    return subprocess.call(
-        [
-            _lerobot_script("lerobot-calibrate"),
-            "--robot.type=so101_follower",
-            f"--robot.port={args.port or cfg.port}",
-            f"--robot.id={args.id or cfg.robot_id}",
-        ]
-    )
+    # Resolve like SO101Arm.connect does, so a missing default (e.g. the by-id path inside the
+    # container, where the arm is /dev/ttyACM0) still finds the arm.
+    port = resolve_serial_port(args.port or cfg.port)
+    # In-process rather than a lerobot-calibrate subprocess, so the slow import runs under the
+    # spinner and keys typed meanwhile are flushed before lerobot's first "press ENTER".
+    with loading():
+        from lerobot.scripts import lerobot_calibrate
+    sys.argv = [
+        "lerobot-calibrate",
+        "--robot.type=so101_follower",
+        f"--robot.port={port}",
+        f"--robot.id={args.id or cfg.robot_id}",
+    ]
+    lerobot_calibrate.main()
+    return 0
 
 
 def cmd_axes(args) -> int:
@@ -211,35 +222,46 @@ def cmd_record(args) -> int:
     return 0
 
 
+class _QuitTeleop(Exception):
+    """Raised from the teleop poll to leave the loop cleanly (q: stow, then quit)."""
+
+
 def cmd_run(args) -> int:
+    from dume.config import GripperMode
     from dume.input_xbox import XboxController
     from dume.macros import MacroStore, RawKeys, play_macro
     from dume.poses import DEFAULT_JOINT_STORE, JointPoseStore
     from dume.service import DumeArm
 
-    with DumeArm(dry_run=args.dry_run) as arm:
+    cfg = ControllerConfig()
+    if args.keyboard:
+        # SQUEEZE maps trigger travel 1:1 to the jaw, which a key can't express (released = shut).
+        # RATE integrates while o/c are held, which is what a keyboard can do.
+        cfg.gripper_mode_default = GripperMode.RATE
+    with DumeArm(config=cfg, dry_run=args.dry_run) as arm:
         if not args.dry_run and not arm.arm.is_calibrated():
             print("Arm is not calibrated. Run `dume calibrate` first.", file=sys.stderr)
             return 2
         print(f"Mode: {'DRY-RUN (no motion)' if args.dry_run else 'LIVE'}")
         if args.dry_run:
             print("No hardware will move. Use this to feel out IK + smoothing.")
-        if not args.no_start_pose:
-            store = JointPoseStore(args.start_file or DEFAULT_JOINT_STORE)
-            if store.has(args.start_pose):
-                print(f"Moving to saved start pose '{args.start_pose}'...")
-                arm.goto_joints(store.get(args.start_pose))
-                arm.controller.home_joints = store.get(args.start_pose)  # 'home' returns here
-            else:
-                print(f"No saved '{args.start_pose}' pose — starting from current position.")
-        xb = XboxController(mapping=arm.config.xbox)
-        xb.connect()
-        print(f"Controller: {xb.name}")
+        if args.keyboard:
+            from dume.input_terminal import HELP, TerminalKeyboard
+
+            if not sys.stdin.isatty():
+                print("--keyboard needs an interactive terminal (ssh -t / docker -it).", file=sys.stderr)
+                return 2
+            xb = TerminalKeyboard(speed=args.kb_speed)
+            print(f"Controller: {xb.name} (speed {args.kb_speed:.2f})\n{HELP}")
+        else:
+            xb = XboxController(mapping=arm.config.xbox)
+            xb.connect()
+            print(f"Controller: {xb.name}")
+            print(
+                "Left stick: X/Y  |  Right stick: Z (L3 up / R3 down)  |  D-pad: pitch (U/D), roll (L/R)\n"
+                "RT: gripper (squeeze)  |  X: gripper mode (squeeze/rate)  |  B: velocity/freeze  |  q: stow + quit  |  Ctrl-C: quit in place"
+            )
         macros = MacroStore(args.macro_file) if args.macro_file else MacroStore()
-        print(
-            "Left stick: X/Y  |  Right stick: Z (L3 up / R3 down)  |  D-pad: pitch (U/D), roll (L/R)\n"
-            "RT: gripper (squeeze)  |  X: gripper mode (squeeze/rate)  |  B: velocity/freeze  |  Ctrl-C: quit"
-        )
         if macros.items():
             bound = "  ".join(f"[{k}] {m.name}" for k, m in macros.items())
             print(f"Macros: {bound}  (press the digit to play; space aborts mid-macro)")
@@ -247,8 +269,27 @@ def cmd_run(args) -> int:
         try:
             with contextlib.ExitStack() as stack:
                 on_tick = _status_printer()
-                keys = stack.enter_context(RawKeys())
+                # The terminal keyboard owns stdin itself (jog keys + space/digits), so it is
+                # also the raw-key reader; two readers would steal each other's bytes.
+                keys = stack.enter_context(xb if args.keyboard else RawKeys())
                 gripper_limp = False
+                abort = lambda: keys.get() == " "  # noqa: E731 — space aborts any scripted motion
+                stow = None if args.no_stow else macros.by_name(args.stow_macro)
+                unstow = None if args.no_stow else macros.by_name(args.unstow_macro)
+                parked = JointPoseStore(args.start_file or DEFAULT_JOINT_STORE)
+
+                # Startup: slew to the saved start pose (default 'stowed'), then unstow from it.
+                if not args.no_start_pose:
+                    if parked.has(args.start_pose):
+                        print(f"Moving to saved start pose '{args.start_pose}'...")
+                        arm.goto_joints(parked.get(args.start_pose))
+                        arm.controller.home_joints = parked.get(args.start_pose)  # 'home' returns here
+                        if unstow is not None:
+                            print(f"Unstowing (macro '{unstow.name}') — space aborts.")
+                            done = play_macro(arm, unstow, abort=abort)
+                            print("Unstowed — you have control." if done else "Unstow aborted — holding here.")
+                    else:
+                        print(f"No saved '{args.start_pose}' pose — starting from current position.")
 
                 def engage_gripper_if_limp():
                     nonlocal gripper_limp
@@ -267,6 +308,17 @@ def cmd_run(args) -> int:
                             arm.arm.relax_gripper()
                             gripper_limp = True
                             print("\nGripper limp — space re-grips.")
+                    elif k in ("q", "Q"):
+                        engage_gripper_if_limp()
+                        if stow is not None:
+                            print(f"\nStowing (macro '{stow.name}') — space aborts and keeps control.")
+                            if not play_macro(arm, stow, abort=abort):
+                                print("Stow aborted — holding here; q to try again.")
+                                return xb.poll()
+                            if parked.has(args.stow_pose):
+                                arm.goto_joints(parked.get(args.stow_pose), on_tick=lambda: not abort())
+                            print("Stowed.")
+                        raise _QuitTeleop
                     elif k is not None and k.isdigit():
                         macro = macros.get(k)
                         if macro is not None:
@@ -275,7 +327,10 @@ def cmd_run(args) -> int:
                             done = play_macro(arm, macro, abort=lambda: keys.get() == " ")
                             print("Macro done." if done else "Macro aborted — holding here.")
                     return xb.poll()
-                arm.run_teleop(poll, on_tick=on_tick)
+                try:
+                    arm.run_teleop(poll, on_tick=on_tick)
+                except _QuitTeleop:
+                    pass
         finally:
             xb.disconnect()
             print("\nStopped.")
@@ -469,7 +524,7 @@ def cmd_feel(args) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="dume", description=__doc__.split("\n")[0])
-    sub = p.add_subparsers(dest="command", required=True)
+    sub = p.add_subparsers(dest="command")  # none -> the interactive shell
 
     sub.add_parser("find-port", help="discover the arm's serial port")
 
@@ -493,10 +548,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     pr = sub.add_parser("run", help="Xbox teleoperation")
     pr.add_argument("--dry-run", action="store_true", help="no motor motion (simulation)")
-    pr.add_argument("--start-pose", default="start", help="saved joint pose to start at (default: start)")
+    pr.add_argument("--start-pose", default="stowed",
+                    help="saved joint pose to start at; the unstow macro then plays from it (default: stowed)")
+    pr.add_argument("--stow-pose", default="stowed",
+                    help="saved joint pose q settles into after the stow macro (default: stowed)")
+    pr.add_argument("--stow-macro", default="stow", help="macro name q plays before quitting (default: stow)")
+    pr.add_argument("--unstow-macro", default="unstow", help="macro name played after the start pose (default: unstow)")
+    pr.add_argument("--no-stow", action="store_true",
+                    help="skip unstow on start and stow on q (q then quits in place)")
     pr.add_argument("--start-file", help="JSON store path (default: ~/.dume/joint_poses.json)")
     pr.add_argument("--no-start-pose", action="store_true", help="don't move to a start pose on launch")
     pr.add_argument("--macro-file", help="macro store path (default: ~/.dume/macros.json)")
+    pr.add_argument("--keyboard", action="store_true",
+                    help="drive from this terminal's keyboard instead of an Xbox pad (works over SSH)")
+    pr.add_argument("--kb-speed", type=float, default=0.35,
+                    help="keyboard jog speed as a fraction of full stick, 0-1 (default 0.35)")
 
     prc = sub.add_parser("record", help="record a hand-guided macro onto a digit key (0-9)")
     prc.add_argument("--file", help="macro store path (default: ~/.dume/macros.json)")
@@ -516,6 +582,8 @@ def build_parser() -> argparse.ArgumentParser:
     pf.add_argument("--floor", type=float, default=0.0, help="friction deadband, raw units")
     pf.add_argument("--alpha", type=float, default=0.3, help="residual low-pass (1 = none)")
 
+    sub.add_parser("shell", help="load once, then run commands at a dume> prompt (also: bare `dume`)")
+
     psim = sub.add_parser("sim", help="interactive PyBullet sim, Xbox-driven")
     psim.add_argument("--noise", type=float, default=0.0,
                       help="inject N deg servo-feedback noise to feel the smoothing (default 0)")
@@ -525,19 +593,100 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+_HARDWARE_COMMANDS = {"save-pose", "run", "record", "goto", "feel"}
+
+
+def _preload() -> None:
+    """Import the heavy stack (lerobot -> torch, placo) up front, under the spinner."""
+    import dume.service  # noqa: F401
+    from lerobot.model import kinematics  # noqa: F401  (placo)
+    from lerobot.robots.so_follower import so_follower  # noqa: F401
+
+
+_SHELL_HELP = """\
+Commands (same flags as on the command line; `<command> -h` for details):
+  run [--keyboard] [--dry-run] [--start-pose NAME]   teleop
+  save-pose [--name NAME] [--no-relax]               save a joint setpoint
+  record                                             record a macro onto a digit key
+  calibrate                                          SO-101 calibration
+  feel | goto X Y Z R P Y | find-port | axes
+  help, exit (or Ctrl-D)"""
+
+
+def cmd_shell(args) -> int:
+    """Load lerobot once, then run dume commands at a ``dume>`` prompt with no reload.
+
+    Every command still opens and closes the arm itself (same as one-shot ``dume <cmd>``), so
+    torque is released between commands and a failed command can't wedge the next one.
+    """
+    import shlex
+    import traceback
+
+    try:
+        import readline  # noqa: F401  (line editing + up-arrow history for input())
+    except ImportError:
+        pass
+
+    with loading():
+        _preload()
+        from lerobot.scripts import lerobot_calibrate  # noqa: F401
+    print("dume shell — lerobot is loaded, commands start instantly. `help` lists them.")
+    parser = build_parser()
+    while True:
+        try:
+            line = input("dume> ").strip()
+        except EOFError:
+            print()
+            return 0
+        except KeyboardInterrupt:
+            print()
+            continue
+        if not line:
+            continue
+        if line in ("exit", "quit", "q"):
+            return 0
+        if line in ("help", "?"):
+            print(_SHELL_HELP)
+            continue
+        try:
+            argv = shlex.split(line)
+            sub = parser.parse_args(argv)
+            if sub.command == "shell":
+                print("Already in the dume shell.")
+                continue
+            rc = _COMMANDS[sub.command](sub)
+            if rc:
+                print(f"(exit {rc})")
+        except SystemExit:
+            pass  # argparse already printed usage/the error (or -h output)
+        except KeyboardInterrupt:
+            print("\nInterrupted.")
+        except Exception:  # noqa: BLE001 — report and stay in the shell
+            traceback.print_exc()
+
+
+_COMMANDS = {
+    "find-port": cmd_find_port,
+    "calibrate": cmd_calibrate,
+    "axes": cmd_axes,
+    "save-pose": cmd_save_pose,
+    "run": cmd_run,
+    "record": cmd_record,
+    "goto": cmd_goto,
+    "sim": cmd_sim,
+    "feel": cmd_feel,
+    "shell": cmd_shell,
+}
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    return {
-        "find-port": cmd_find_port,
-        "calibrate": cmd_calibrate,
-        "axes": cmd_axes,
-        "save-pose": cmd_save_pose,
-        "run": cmd_run,
-        "record": cmd_record,
-        "goto": cmd_goto,
-        "sim": cmd_sim,
-        "feel": cmd_feel,
-    }[args.command](args)
+    if args.command is None:  # bare `dume`: the interactive shell
+        args.command = "shell"
+    if args.command in _HARDWARE_COMMANDS:
+        with loading():
+            _preload()
+    return _COMMANDS[args.command](args)
 
 
 if __name__ == "__main__":

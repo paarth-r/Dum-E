@@ -101,6 +101,7 @@ def test_estimator_reads_zero_external_torque_holding_in_physics_sim():
     """End-to-end gravity feedback: real URDF model, PyBullet applied torques (N*m, scale=1),
     arm holding still under gravity -> the residual is model error only, well under the shoulder's
     own gravity torque, and pushing on nothing yields ~no wrench."""
+    pytest.importorskip("pybullet")
     from dume.kinematics import Kinematics
     from dume.poses import HOME_JOINTS
     from dume.sim_world import PyBulletArm, SimRenderer

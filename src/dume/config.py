@@ -11,7 +11,14 @@ from enum import Enum
 
 from dume.kinematics import DEFAULT_EE_FRAME, DEFAULT_URDF
 
-DEFAULT_PORT = "/dev/cu.usbmodem58FA0818281"
+import sys
+
+# The same arm (serial 58FA081828) on each OS. If it isn't there, arm.resolve_serial_port globs.
+DEFAULT_PORT = (
+    "/dev/cu.usbmodem58FA0818281"
+    if sys.platform == "darwin"
+    else "/dev/serial/by-id/usb-1a86_USB_Single_Serial_58FA081828-if00"
+)
 
 
 class ControlMode(str, Enum):

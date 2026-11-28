@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Run any `dume` command inside the Dum-E container, as if it were installed on the host:
+#
+#   docker/dume run --keyboard          # live teleop from this terminal (works over SSH)
+#   docker/dume run --dry-run --keyboard
+#   docker/dume calibrate
+#   docker/dume test                    # pytest inside the container
+#   docker/dume                         # dume> prompt: load lerobot once, then commands run instantly
+#   docker/dume bash                    # bash inside the container
+#
+# The repo is bind-mounted, so code edits need no rebuild. State persists on the host exactly
+# where the Mac keeps it: ~/.dume (poses, macros) and ~/.cache/huggingface/lerobot (calibration).
+# Build the image once with:  docker build -t dume -f docker/Dockerfile docker
+set -euo pipefail
+
+REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"  # follow the ~/.local/bin symlink
+IMAGE="${DUME_IMAGE:-dume:latest}"
+
+DOCKER=(docker)
+docker info >/dev/null 2>&1 || DOCKER=(sudo docker)  # not in the docker group yet
+
+mkdir -p "$HOME/.dume" "$HOME/.cache/huggingface" "$HOME/.cache/dume-home"
+
+args=(
+    --rm --init --name "dume-$$"
+    --user "$(id -u):$(id -g)"
+    -e HOME="$HOME"
+    -v "$HOME/.cache/dume-home:$HOME"          # writable scratch $HOME for the container
+    -v "$HOME/.dume:$HOME/.dume"
+    -v "$HOME/.cache/huggingface:$HOME/.cache/huggingface"
+    -v "$REPO:/work"
+    --network host
+)
+[ -t 0 ] && [ -t 1 ] && args+=(-it)
+
+# The arm: the stable by-id symlink if present, else any ttyACM. Shown inside as /dev/ttyACM0,
+# which dume's Linux port glob finds. Absent is fine for --dry-run / tests.
+ARM="${DUME_ARM:-$(ls /dev/serial/by-id/usb-1a86_* 2>/dev/null | head -1 || true)}"
+[ -z "$ARM" ] && ARM="$(ls /dev/ttyACM* 2>/dev/null | head -1 || true)"
+[ -n "${DUME_NO_ARM:-}" ] && ARM=""  # keep the arm out of the container entirely
+if [ -n "$ARM" ]; then
+    args+=(--device "$(readlink -f "$ARM"):/dev/ttyACM0" --group-add "$(stat -c %g "$(readlink -f "$ARM")")")
+fi
+
+# Gamepads: share /dev/input and allow input-class devices (major 13) so a pad plugged in
+# after start still works.
+if [ -d /dev/input ]; then
+    args+=(-v /dev/input:/dev/input --device-cgroup-rule 'c 13:* rmw')
+    getent group input >/dev/null && args+=(--group-add "$(getent group input | cut -d: -f3)")
+fi
+
+case "${1:-}" in
+    test)  shift; cmd=("${DOCKER[@]}" run "${args[@]}" --entrypoint python "$IMAGE" -m pytest -q "$@") ;;
+    bash)  shift; exec "${DOCKER[@]}" run "${args[@]}" --entrypoint bash "$IMAGE" "$@" ;;
+    *)     cmd=("${DOCKER[@]}" run "${args[@]}" "$IMAGE" "$@") ;;
+esac
+
+# Every run's output is kept in ~/.dume/logs (the container is --rm, so it is otherwise gone).
+mkdir -p "$HOME/.dume/logs"
+LOG="$HOME/.dume/logs/$(date +%Y%m%d-%H%M%S)-${1:-dume}.log"
+ln -sf "$LOG" "$HOME/.dume/logs/last.log"
+if [ -t 0 ] && [ -t 1 ] && command -v script >/dev/null; then
+    # script(1) keeps a real TTY (interactive prompts, raw keys) while recording the session.
+    # sudo's password prompt happens on the outer terminal before the session starts.
+    [ "${DOCKER[0]}" = sudo ] && sudo -v
+    exec script -qefc "$(printf '%q ' "${cmd[@]}")" "$LOG"
+fi
+"${cmd[@]}" 2>&1 | tee "$LOG"
+exit "${PIPESTATUS[0]}"

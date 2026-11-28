@@ -121,7 +121,9 @@ stop the take. Macros persist in `~/.dume/macros.json`.
 
 During `run`, pressing a bound digit moves the arm to the macro's start pose, replays the
 recording in its original timing, then holds the end pose and hands you back the sticks —
-space aborts a macro mid-flight and holds wherever it is.
+space aborts a macro mid-flight and holds wherever it is. The hold is exact: with nothing
+pressed the arm stays put, even in a folded pose right against its joint limits (a stow), and
+the gripper keeps the macro's last opening until you move the trigger.
 
 Outside a macro, space toggles a **limp gripper**: torque is cut on the jaw only so you can
 position it (or the object) by hand while the arm keeps holding; space re-grips, and starting

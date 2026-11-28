@@ -17,9 +17,14 @@ _MISSING_SONAME = "4.0"
 _BUNDLED_SONAME = "6.0.0"
 
 
+def _lib_name(name: str, soname: str) -> str:
+    # macOS: liburdfdom_model.4.0.dylib; Linux: liburdfdom_model.so.4.0 (same bug, both wheels).
+    return f"{name}.{soname}.dylib" if sys.platform == "darwin" else f"{name}.so.{soname}"
+
+
 def ensure_placo_importable() -> None:
-    """Create the urdfdom soname symlinks placo needs, if they're missing (macOS only)."""
-    if sys.platform != "darwin":
+    """Create the urdfdom soname symlinks placo needs, if they're missing (macOS and Linux)."""
+    if sys.platform not in ("darwin", "linux"):
         return
     try:
         import cmeel  # noqa: F401  -- placo bundles its deps under cmeel.prefix
@@ -33,8 +38,8 @@ def ensure_placo_importable() -> None:
     if lib_dir is None:
         return
     for name in _LIBS:
-        target = lib_dir / f"{name}.{_BUNDLED_SONAME}.dylib"
-        link = lib_dir / f"{name}.{_MISSING_SONAME}.dylib"
+        target = lib_dir / _lib_name(name, _BUNDLED_SONAME)
+        link = lib_dir / _lib_name(name, _MISSING_SONAME)
         if target.exists() and not link.exists():
             try:
                 link.symlink_to(target.name)
@@ -50,6 +55,6 @@ def _find_cmeel_lib_dir(cmeel_prefix_module) -> Path | None:
         p = Path(entry)
         candidates.append(p / "cmeel.prefix" / "lib")
     for c in candidates:
-        if c.is_dir() and any(c.glob("liburdfdom_*.dylib")):
+        if c.is_dir() and (any(c.glob("liburdfdom_*.dylib")) or any(c.glob("liburdfdom_*.so*"))):
             return c
     return None

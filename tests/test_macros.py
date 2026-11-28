@@ -137,3 +137,52 @@ def test_goto_joints_clamps_target_and_arrives(dume):
     dume.goto_joints(target, timeout=10.0)
     assert dume.controller._joint_target is None  # arrived at the clamped target, no timeout
     assert dume.get_joints()[1] == pytest.approx(lim[1, 0], abs=0.6)
+
+
+def _stow_macro(dume, ticks: int = 40) -> Macro:
+    """A hand-recorded fold into a stow pose parked a few degrees inside the shoulder_lift and
+    elbow_flex limits — inside the IK's joint-limit-avoidance band, where it used to unfold."""
+
+    lim = dume.controller.joint_limits
+    start = dume.get_joints().copy()
+    stow = start.copy()
+    stow[1] = lim[1, 0] + 3.0  # shoulder_lift folded back near its limit
+    stow[2] = lim[2, 1] - 3.0  # elbow_flex folded near its limit
+    stow[5] = 20.0  # gripper part-closed
+    frames = np.linspace(start, stow, ticks)
+    return Macro(name="stow", key="0", dt=dume.config.dt, frames=frames)
+
+
+def test_macro_end_pose_holds_exactly_near_limits(dume):
+    macro = _stow_macro(dume)
+    play_macro(dume, macro)
+    end = dume.get_joints().copy()
+    np.testing.assert_allclose(end[:5], macro.frames[-1][:5], atol=1e-6)
+    for _ in range(100):  # 2 s of teleop with nothing pressed
+        dume.controller.step(Command())
+    np.testing.assert_allclose(dume.get_joints(), end, atol=1e-6)
+
+
+def test_jog_after_stow_starts_from_the_stow_pose(dume):
+    macro = _stow_macro(dume)
+    play_macro(dume, macro)
+    end = dume.get_joints().copy()
+    for _ in range(50):
+        dume.controller.step(Command())
+    dume.controller.step(Command(lin=np.array([0.0, 1.0, 0.0])))
+    # One jog tick moves a little from the held pose — not a lurch toward a stale target.
+    assert np.max(np.abs(dume.get_joints()[:5] - end[:5])) < dume.config.joint_slew_deg + 1e-6
+
+
+def test_squeeze_gripper_holds_macro_value_until_trigger_moves(dume):
+    from dume.config import GripperMode
+
+    dume.controller.gripper_mode = GripperMode.SQUEEZE
+    macro = _stow_macro(dume)
+    play_macro(dume, macro)
+    for _ in range(20):  # trigger released (rt=0 would mean fully closed in SQUEEZE)
+        dume.controller.step(Command(rt=0.0))
+    assert dume.get_joints()[5] == pytest.approx(20.0)
+    dume.controller.step(Command(rt=0.5))  # the user squeezes: the trigger takes over
+    c = dume.config
+    assert dume.get_joints()[5] == pytest.approx(c.gripper_closed + 0.5 * (c.gripper_open - c.gripper_closed))

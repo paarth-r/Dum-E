@@ -15,15 +15,31 @@ from __future__ import annotations
 import glob
 import logging
 import os
+import sys
 from typing import Callable, Protocol, runtime_checkable
 
 import numpy as np
 
 logger = logging.getLogger(__name__)
 
-# macOS exposes the SO-101's USB-serial bridge as /dev/cu.usbmodem<serial>. The trailing serial
-# can change across reflashes/ports, so we glob rather than hard-code the suffix.
-USBMODEM_GLOB = "/dev/cu.usbmodem*"
+# Where the SO-101's USB-serial bridge (a CH343, vendor 1a86) shows up. macOS exposes it as
+# /dev/cu.usbmodem<serial>; Linux as /dev/ttyACM<n>, plus a stable /dev/serial/by-id/ symlink
+# carrying the serial number. The suffixes can change across reflashes/ports, so we glob rather
+# than hard-code them. Globs are tried in order and the first that matches anything wins, so the
+# by-id symlink and the ttyACM node it points at never count as two different arms.
+if sys.platform == "darwin":
+    SERIAL_GLOBS: tuple[str, ...] = ("/dev/cu.usbmodem*",)
+else:
+    SERIAL_GLOBS = ("/dev/serial/by-id/usb-1a86_*", "/dev/ttyACM*")
+USBMODEM_GLOB = SERIAL_GLOBS[0]  # back-compat name
+
+
+def _glob_serial_candidates() -> list[str]:
+    for pattern in SERIAL_GLOBS:
+        found = glob.glob(pattern)
+        if found:
+            return found
+    return []
 
 
 def resolve_serial_port(
@@ -34,18 +50,18 @@ def resolve_serial_port(
 ) -> str:
     """Return a usable serial port, so ``dume run`` works without hand-editing the config.
 
-    If ``preferred`` is present, use it verbatim. Otherwise glob ``/dev/cu.usbmodem*``: a single
-    match is used automatically; zero or several raise a helpful error rather than guessing.
-    ``exists``/``candidates`` are injectable for testing.
+    If ``preferred`` is present, use it verbatim. Otherwise glob the platform's ``SERIAL_GLOBS``:
+    a single match is used automatically; zero or several raise a helpful error rather than
+    guessing. ``exists``/``candidates`` are injectable for testing.
     """
     if exists(preferred):
         return preferred
-    found = sorted(candidates() if candidates is not None else glob.glob(USBMODEM_GLOB))
+    found = sorted(candidates() if candidates is not None else _glob_serial_candidates())
     if len(found) == 1:
         return found[0]
     if not found:
         raise RuntimeError(
-            f"Serial port {preferred!r} not found and no {USBMODEM_GLOB} device is connected. "
+            f"Serial port {preferred!r} not found and no {' / '.join(SERIAL_GLOBS)} device is connected. "
             "Plug in the arm, or run `dume find-port`."
         )
     raise RuntimeError(
