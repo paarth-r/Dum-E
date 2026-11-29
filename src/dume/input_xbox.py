@@ -136,10 +136,14 @@ class XboxController:
         )
         return v
 
-    def poll(self) -> Command:
+    def _pump(self) -> None:
+        """Refresh the joystick state that ``_axis``/``_button`` read (remote pads override)."""
         import pygame
 
         pygame.event.pump()
+
+    def poll(self) -> Command:
+        self._pump()
         m = self.map
         dz, ex = m.deadzone, m.expo
 

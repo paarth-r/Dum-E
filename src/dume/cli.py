@@ -8,6 +8,7 @@
     dume record                 record a hand-guided macro onto a digit key (played in `run`)
     dume goto X Y Z R P Y       move to an absolute pose (metres, radians)
     dume feel [--log F.csv]     live per-joint load / modelled gravity / residual readout
+    dume pad-send HOST          stream this machine's Xbox pad to `dume run --remote-pad` on HOST
     dume shell (or bare dume)   load lerobot once, then run any of the above at a prompt
 """
 
@@ -254,7 +255,18 @@ def cmd_run(args) -> int:
             xb = TerminalKeyboard(speed=args.kb_speed)
             print(f"Controller: {xb.name} (speed {args.kb_speed:.2f})\n{HELP}")
         else:
-            xb = XboxController(mapping=arm.config.xbox)
+            if args.remote_pad:
+                from dume.input_remote import RemoteXboxController
+
+                def _link(ok: bool) -> None:
+                    print("\nPad link restored." if ok else "\nPad link LOST — holding position.", flush=True)
+
+                xb = RemoteXboxController(
+                    mapping=arm.config.xbox, port=args.pad_port, timeout_s=args.pad_timeout,
+                    on_link_change=_link,
+                )
+            else:
+                xb = XboxController(mapping=arm.config.xbox)
             xb.connect()
             print(f"Controller: {xb.name}")
             print(
@@ -335,6 +347,13 @@ def cmd_run(args) -> int:
             xb.disconnect()
             print("\nStopped.")
     return 0
+
+
+def cmd_pad_send(args) -> int:
+    """Mac side of --remote-pad: read the local Xbox pad and stream it to the arm host."""
+    from dume.input_remote import run_sender
+
+    return run_sender(args.host, args.port, hz=args.hz)
 
 
 def cmd_sim(args) -> int:
@@ -564,6 +583,17 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--kb-speed", type=float, default=0.35,
                     help="keyboard jog speed as a fraction of full stick, 0-1 (default 0.35)")
 
+    pr.add_argument("--remote-pad", action="store_true",
+                    help="take the Xbox pad from `dume pad-send` on another machine (UDP)")
+    pr.add_argument("--pad-port", type=int, default=47100, help="UDP port for --remote-pad (default 47100)")
+    pr.add_argument("--pad-timeout", type=float, default=0.25,
+                    help="seconds without a pad packet before the arm holds (default 0.25)")
+
+    pps = sub.add_parser("pad-send", help="stream this machine's Xbox pad to `dume run --remote-pad`")
+    pps.add_argument("host", help="arm host, e.g. sauron-desktop.local")
+    pps.add_argument("--port", type=int, default=47100, help="UDP port (default 47100)")
+    pps.add_argument("--hz", type=float, default=100.0, help="send rate (default 100)")
+
     prc = sub.add_parser("record", help="record a hand-guided macro onto a digit key (0-9)")
     prc.add_argument("--file", help="macro store path (default: ~/.dume/macros.json)")
 
@@ -605,7 +635,7 @@ def _preload() -> None:
 
 _SHELL_HELP = """\
 Commands (same flags as on the command line; `<command> -h` for details):
-  run [--keyboard] [--dry-run] [--start-pose NAME]   teleop
+  run [--keyboard | --remote-pad] [--dry-run]        teleop (--remote-pad: pad on another machine)
   save-pose [--name NAME] [--no-relax]               save a joint setpoint
   record                                             record a macro onto a digit key
   calibrate                                          SO-101 calibration
@@ -671,6 +701,7 @@ _COMMANDS = {
     "axes": cmd_axes,
     "save-pose": cmd_save_pose,
     "run": cmd_run,
+    "pad-send": cmd_pad_send,
     "record": cmd_record,
     "goto": cmd_goto,
     "sim": cmd_sim,
