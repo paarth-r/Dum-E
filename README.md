@@ -37,7 +37,7 @@ Named after DUM-E, Tony Stark's clumsy robot arm.
 
 ```bash
 uv venv --python 3.12 && uv pip install -e ".[dev]"
-.venv/bin/python -m pytest -q     # 143 tests, no hardware needed
+.venv/bin/python -m pytest -q     # 169 tests, no hardware needed
 ```
 
 Two platform quirks, both handled or documented:
@@ -85,6 +85,33 @@ to change them.
 Keyboard, in `dume sim --keyboard` (focus the PyBullet window): `WASD` X/Y, `R`/`F` Z,
 arrows wrist pitch/roll, `O`/`C` gripper open/close, `[`/`]` snap closed/open, `M` mode,
 hold `Shift` for turbo.
+
+## Headless host: Jetson over SSH
+
+The arm can hang off a Linux box with no display or Bluetooth (tested on a JetPack 4 Jetson).
+Its OS is too old for lerobot's wheels, so `docker/` builds an Ubuntu 24.04 runtime and
+`docker/dume` runs any `dume` command inside it with the arm, `/dev/input`, `~/.dume` and the
+calibration passed through. The repo is bind-mounted, so code changes need no rebuild.
+
+```bash
+docker build -t dume -f docker/Dockerfile docker     # once, on the Jetson
+ln -s ~/Dum-E/docker/dume ~/.local/bin/dume
+dume run --keyboard                                  # teleop from the SSH terminal
+```
+
+**Xbox pad from the Mac.** The pad stays paired to the Mac; the Mac streams its raw stick and
+button state to the Jetson over UDP (port 47100, 100 Hz), and the Jetson runs it through the
+same deadzone/expo/`XboxMap` as a local pad. One command on the Mac does both halves:
+
+```bash
+scripts/jetson-teleop.sh             # pad-send here + `dume run --remote-pad` over ssh -t
+scripts/jetson-teleop.sh --dry-run   # extra args go to `dume run`
+```
+
+or by hand: `dume pad-send sauron-desktop.local` on the Mac, `dume run --remote-pad` on the
+Jetson. q, digits and space still come from the SSH terminal. If packets stop for 0.25 s
+(`--pad-timeout`) the arm holds position and the gripper keeps its last opening; it resumes
+as soon as they return. Both machines must be on the same network.
 
 ## Saving poses
 
@@ -183,7 +210,8 @@ input_xbox / input_keyboard  -->  Command  -->  controller  -->  arm (ArmIO)
 | `sim_world.py` | PyBullet scene, renderer, `PyBulletArm` (physics-backed `ArmIO`), GUI navigation |
 | `forces.py` | `ForceEstimator`: load minus gravity, filtered, mapped to an end-effector wrench |
 | `macros.py`, `poses.py` | hand-guided recordings and named joint setpoints, persisted under `~/.dume/` |
-| `input_xbox.py`, `input_keyboard.py` | pad and keyboard into a shared `Command` |
+| `input_xbox.py`, `input_keyboard.py`, `input_terminal.py` | pad, sim keyboard and SSH-terminal keyboard into a shared `Command` |
+| `input_remote.py` | Xbox pad streamed over UDP from another machine (`pad-send` / `run --remote-pad`) |
 | `config.py` | every tunable: feel, limits, gripper, the Xbox map |
 | `dataset.py`, `policy.py` | episode recording and the policy interface for imitation learning |
 | `geometry.py` | pure 4x4 pose math |

@@ -57,7 +57,8 @@ esac
 
 # Every run's output is kept in ~/.dume/logs (the container is --rm, so it is otherwise gone).
 mkdir -p "$HOME/.dume/logs"
-LOG="$HOME/.dume/logs/$(date +%Y%m%d-%H%M%S)-${1:-dume}.log"
+tag="${1:-dume}"; tag="${tag//\//_}"
+LOG="$HOME/.dume/logs/$(date +%Y%m%d-%H%M%S)-$tag.log"
 ln -sf "$LOG" "$HOME/.dume/logs/last.log"
 if [ -t 0 ] && [ -t 1 ] && command -v script >/dev/null; then
     # script(1) keeps a real TTY (interactive prompts, raw keys) while recording the session.
