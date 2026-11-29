@@ -88,7 +88,7 @@ hold `Shift` for turbo.
 
 ## Headless host: Jetson over SSH
 
-The arm can hang off a Linux box with no display or Bluetooth (tested on a JetPack 4 Jetson).
+The arm can hang off a Linux box with no display or Bluetooth (tested on a Jetson AGX Xavier, JetPack 4).
 Its OS is too old for lerobot's wheels, so `docker/` builds an Ubuntu 24.04 runtime and
 `docker/dume` runs any `dume` command inside it with the arm, `/dev/input`, `~/.dume` and the
 calibration passed through. The repo is bind-mounted, so code changes need no rebuild.
