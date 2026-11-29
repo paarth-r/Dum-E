@@ -38,6 +38,17 @@ args=(
 ARM="${DUME_ARM:-$(ls /dev/serial/by-id/usb-1a86_* 2>/dev/null | head -1 || true)}"
 [ -z "$ARM" ] && ARM="$(ls /dev/ttyACM* 2>/dev/null | head -1 || true)"
 [ -n "${DUME_NO_ARM:-}" ] && ARM=""  # keep the arm out of the container entirely
+if [ -n "$ARM" ] && [ "${1:-}" != test ]; then
+    # Two processes on one Feetech bus corrupt each other's packets ("There is no status
+    # packet!"). Refuse while another dume container has the port open (idle shells don't).
+    for c in $("${DOCKER[@]}" ps --filter name=dume- --format '{{.Names}}'); do
+        if "${DOCKER[@]}" exec "$c" sh -c 'ls -l /proc/[0-9]*/fd 2>/dev/null | grep -q ttyACM'; then
+            echo "dume: container $c is using the arm right now (a run/record in progress)." >&2
+            echo "      Quit it first (q in its terminal), or: ${DOCKER[*]} stop $c" >&2
+            exit 3
+        fi
+    done
+fi
 if [ -n "$ARM" ]; then
     args+=(--device "$(readlink -f "$ARM"):/dev/ttyACM0" --group-add "$(stat -c %g "$(readlink -f "$ARM")")")
 fi
