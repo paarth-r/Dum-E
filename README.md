@@ -173,8 +173,24 @@ The arm holds wherever it is while `feel` runs (load reads 0 with torque off), s
 link and the joints upstream of it light up. Everything is in **raw servo load units** until
 `--scale` (N*m per unit) is fitted: log a grid of static poses with `--log`, regress load
 against the `grav_*` columns, and the slope is the scale. The status line's Hz is the achieved
-loop rate *with* the extra load read on the bus — check it before hanging anything on this
-signal at 50 Hz. Design and the follow-ons (grasp sensing, collision detection, compliance,
+loop rate *with* the extra load read on the bus (measured on the Jetson: 50 Hz, worst 44).
+
+### Calibrating it (`dume gravity-sweep`)
+
+Hand-posed sweeps barely vary the gravity load, so the sweep is automated:
+
+```bash
+.venv/bin/dume gravity-sweep --sim           # whole run against the PyBullet arm (fits scale 1.0)
+.venv/bin/dume gravity-sweep                 # real arm: ~2 min, prompts before moving
+```
+
+It picks 12 poses whose shoulder/elbow/wrist gravity torques are as spread as possible, and
+approaches each one from above and from below: the mean load is the gravity load, and half the
+gap is the gearbox friction band. Workspace rules: pan stays at 0 (nothing swings sideways),
+a long reach must point forward or up, every link stays above the desk, and each move is a
+slow (25 deg/s) joint-space line checked along its whole length. From stowed it plays the
+`unstow` macro first and `stow` at the end; Ctrl-C stops in place with the arm holding. The
+per-joint scale, offset, friction and sag land in `~/.dume/gravity/sweep-<time>.json`. Design and the follow-ons (grasp sensing, collision detection, compliance,
 zero-g) live in `docs/superpowers/specs/2026-09-08-force-sensing-design.md`.
 
 ## Simulation (`dume sim`)
@@ -226,7 +242,7 @@ wrist_roll, gripper`. The first five are degrees; the gripper is normalised 0-10
 |---|---|
 | Teleop, goto, named poses, macros | live on hardware |
 | Physics sim with grasping | live |
-| Force sensing (`dume feel`) | built and verified in sim; hardware bus timing and load calibration pending |
+| Force sensing (`dume feel`) | built; 50 Hz confirmed on hardware; `dume gravity-sweep` calibration verified in sim, first hardware run pending |
 | Grasp sensing, collision detection, compliance, zero-g | designed, not built ([design](docs/superpowers/specs/2026-09-08-force-sensing-design.md)) |
 | Perception | next up: a fixed camera over the desk with the robot localised in the camera frame. The earlier end-effector camera stack was removed on 2026-09-14 |
 | Imitation learning | recording format and policy interface exist; diffusion-policy training is a stub |

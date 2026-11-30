@@ -541,6 +541,99 @@ def cmd_feel(args) -> int:
     return 0
 
 
+def cmd_gravity_sweep(args) -> int:
+    """Drive the arm through the gravity-calibration poses and fit servo load to the model.
+
+    Each pose (pan 0, nothing extended left or backward) is approached once from above and
+    once from below; the mean load is the gravity load and half the gap is the friction band.
+    From stowed it plays the ``unstow`` macro first and ``stow`` at the end. Ctrl-C stops
+    in place (the arm holds). Results go to ``~/.dume/gravity/sweep-<time>.json``.
+    """
+    import json
+    from dataclasses import asdict
+
+    from dume import gravity_sweep as gs
+    from dume.macros import MacroStore, play_macro
+    from dume.service import DumeArm
+
+    cfg = ControllerConfig()
+    if args.sim:
+        from dume.sim_world import PyBulletArm, SimRenderer
+
+        renderer = SimRenderer(urdf_path=cfg.urdf_path, gui=args.gui, dynamic=True)
+        renderer.set_joints(gs.READY)
+        ctx = DumeArm(config=cfg, arm=PyBulletArm(renderer, dt=cfg.dt))
+    else:
+        ctx = DumeArm(config=cfg)
+    with ctx as arm:
+        io, kin = arm.arm, arm.kin
+        if not args.sim and not io.is_calibrated():
+            print("Arm is not calibrated. Run `dume calibrate` first.", file=sys.stderr)
+            return 2
+        poses = gs.choose_poses(kin, args.poses, approach_deg=args.approach)
+        q = io.read_joints()
+        macros = MacroStore()
+        unstowed = False
+        if q[0] < -60:  # parked on the stow side
+            unstow = macros.by_name("unstow")
+            if unstow is None:
+                print("Arm looks stowed but there is no 'unstow' macro. Unstow it first.", file=sys.stderr)
+                return 2
+            print("Unstowing (macro 'unstow')...")
+            if not play_macro(arm, unstow):
+                print("Unstow did not finish; stopping.", file=sys.stderr)
+                return 1
+            unstowed = True
+            q = io.read_joints()
+        if not gs.segment_ok(kin, q, gs.READY):
+            print(f"No safe straight path from the current pose {np.round(q, 1)} to READY "
+                  f"{np.round(gs.READY, 1)}. Move the arm near READY (or stow it) first.", file=sys.stderr)
+            return 2
+        waypoints = gs.plan(kin, poses, gs.READY, approach_deg=args.approach)
+        n_meas = sum(w.measure for w in waypoints)
+        est = n_meas * (args.settle + args.sample) + 1.2 * sum(
+            float(np.max(np.abs(b.q[:5] - a.q[:5]))) for a, b in zip([gs.Waypoint(gs.READY)] + waypoints[:-1], waypoints)
+        ) / args.speed
+        print(f"{len(poses)} poses, {n_meas} measurements, about {est:.0f} s at {args.speed:.0f} deg/s.")
+        print("Pan stays at 0 the whole time. Ctrl-C stops in place (the arm holds).")
+        if not args.sim and not args.yes:
+            input("Clear the space in front of and above the arm, then press Enter to start... ")
+        realtime = not args.sim
+
+        def progress(i, n, s):
+            j = list(gs.FIT_JOINTS)
+            print(f"  [{i:2d}/{n}] pose {s.pose_index:2d} from {'above' if s.approach > 0 else 'below'}"
+                  f"  load {np.round(np.array(s.load)[j]).astype(int)}  tau {np.round(np.array(s.tau)[j], 3)}")
+
+        samples, aborted = [], False
+        try:
+            if gs.move_slow(io, q, gs.READY, speed_dps=args.speed, dt=cfg.dt, realtime=realtime):
+                samples = gs.run(io, kin, waypoints, gs.READY, speed_dps=args.speed, settle_s=args.settle,
+                                 sample_s=args.sample, dt=cfg.dt, realtime=realtime, on_progress=progress)
+        except KeyboardInterrupt:
+            aborted = True
+            print("\nStopped; the arm is holding where it is.")
+        fit = gs.fit(samples)
+        names = kin.joint_names
+        print(f"\n{'joint':<14}{'scale/Nm':>10}{'offset':>8}{'friction':>10}{'sag deg/Nm':>12}{'resid sd':>10}")
+        for jf in fit.joints:
+            print(f"{names[jf.joint]:<14}{jf.scale:10.1f}{jf.offset:8.1f}{jf.friction:10.1f}{jf.sag_k:12.2f}{jf.resid_sd:10.1f}")
+        print(f"shared scale: {fit.shared_scale:.1f} load units per N*m")
+        out = Path(args.out) if args.out else Path.home() / ".dume" / "gravity" / time.strftime("sweep-%Y%m%d-%H%M%S.json")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps({"sim": bool(args.sim), "aborted": aborted,
+                                   "settings": {k: getattr(args, k) for k in ("speed", "settle", "sample", "approach", "poses")},
+                                   "fit": asdict(fit), "samples": [asdict(s) for s in samples]}, indent=1))
+        print(f"Saved {out}")
+        if unstowed and not aborted:
+            stow = macros.by_name("stow")
+            if stow is not None:
+                arm.controller._sync_to_joints(io.read_joints())
+                print("Stowing (macro 'stow')...")
+                play_macro(arm, stow)
+    return 1 if aborted else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="dume", description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="command")  # none -> the interactive shell
@@ -612,6 +705,17 @@ def build_parser() -> argparse.ArgumentParser:
     pf.add_argument("--floor", type=float, default=0.0, help="friction deadband, raw units")
     pf.add_argument("--alpha", type=float, default=0.3, help="residual low-pass (1 = none)")
 
+    pg = sub.add_parser("gravity-sweep", help="drive through calibration poses; fit servo load to the gravity model")
+    pg.add_argument("--sim", action="store_true", help="run against the PyBullet physics arm instead of hardware")
+    pg.add_argument("--gui", action="store_true", help="with --sim: show the PyBullet window")
+    pg.add_argument("--poses", type=int, default=12, help="number of poses (default: 12)")
+    pg.add_argument("--speed", type=float, default=25.0, help="joint speed between poses, deg/s (default: 25)")
+    pg.add_argument("--settle", type=float, default=1.5, help="seconds to settle at each pose before sampling")
+    pg.add_argument("--sample", type=float, default=1.0, help="seconds of load averaged per measurement")
+    pg.add_argument("--approach", type=float, default=5.0, help="deg past each pose to approach from (default: 5)")
+    pg.add_argument("--out", help="JSON path (default: ~/.dume/gravity/sweep-<time>.json)")
+    pg.add_argument("--yes", action="store_true", help="skip the clear-the-space prompt")
+
     sub.add_parser("shell", help="load once, then run commands at a dume> prompt (also: bare `dume`)")
 
     psim = sub.add_parser("sim", help="interactive PyBullet sim, Xbox-driven")
@@ -623,7 +727,7 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-_HARDWARE_COMMANDS = {"save-pose", "run", "record", "goto", "feel"}
+_HARDWARE_COMMANDS = {"save-pose", "run", "record", "goto", "feel", "gravity-sweep"}
 
 
 def _preload() -> None:
@@ -706,6 +810,7 @@ _COMMANDS = {
     "goto": cmd_goto,
     "sim": cmd_sim,
     "feel": cmd_feel,
+    "gravity-sweep": cmd_gravity_sweep,
     "shell": cmd_shell,
 }
 
