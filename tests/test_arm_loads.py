@@ -94,33 +94,57 @@ def test_pybullet_arm_loads_hold_gravity():
         renderer.disconnect()
 
 
-def test_mixed_firmware_warns_instead_of_refusing(capsys):
-    """A spare motor on newer firmware must not block connect (lerobot hard-fails on it)."""
+def test_mixed_firmware_warns_and_reads_each_version_separately(capsys):
+    """A spare motor on newer firmware must not block connect, and must never share a group
+    read with the others (its reply timing corrupts theirs; lerobot hard-fails on both)."""
     from lerobot.motors.feetech import FeetechMotorsBus
 
     from dume.arm import tolerate_mixed_firmware
 
-    original = FeetechMotorsBus._assert_same_firmware
+    saved = (FeetechMotorsBus._assert_same_firmware, FeetechMotorsBus._sync_read)
+    calls = []
+
+    def fake_sync_read(self, addr, length, motor_ids, **kwargs):
+        calls.append(list(motor_ids))
+        return {i: 100 + i for i in motor_ids}, 0
+
+    FeetechMotorsBus._sync_read = fake_sync_read
     try:
         tolerate_mixed_firmware()
         tolerate_mixed_firmware()  # idempotent
 
         class _Bus:
-            ids = [1, 2, 3]
-            motors = {"shoulder_pan": None, "shoulder_lift": None, "elbow_flex": None}
+            ids = [1, 2, 3, 4]
+            fw = {1: "3.9", 2: "3.9", 3: "3.10", 4: "3.9"}
 
             def _read_firmware_version(self, ids, raise_on_error=False):
-                return {1: "3.9", 2: "3.9", 3: "3.10"}
+                return dict(self.fw)
 
-        FeetechMotorsBus._assert_same_firmware(_Bus())  # must not raise
+            def _is_comm_success(self, comm):
+                return comm == 0
+
+        bus = _Bus()
+        FeetechMotorsBus._assert_same_firmware(bus)  # must not raise
         err = capsys.readouterr().err
         assert "3.10" in err and "firmware" in err
 
-        class _Same(_Bus):
-            def _read_firmware_version(self, ids, raise_on_error=False):
-                return {1: "3.9", 2: "3.9", 3: "3.9"}
+        values, comm = FeetechMotorsBus._sync_read(bus, 56, 2, [1, 2, 3, 4], num_retry=0)
+        assert calls == [[1, 2, 4], [3]]
+        assert values == {1: 101, 2: 102, 3: 103, 4: 104} and list(values) == [1, 2, 3, 4]
+        assert comm == 0
 
-        FeetechMotorsBus._assert_same_firmware(_Same())
+        calls.clear()
+        FeetechMotorsBus._sync_read(bus, 56, 2, [1, 2])  # one version in the request: one read
+        assert calls == [[1, 2]]
+
+        class _Same(_Bus):
+            fw = {1: "3.9", 2: "3.9", 3: "3.9", 4: "3.9"}
+
+        same = _Same()
+        FeetechMotorsBus._assert_same_firmware(same)
         assert capsys.readouterr().err == ""
+        calls.clear()
+        FeetechMotorsBus._sync_read(same, 56, 2, [1, 2, 3, 4])
+        assert calls == [[1, 2, 3, 4]]
     finally:
-        FeetechMotorsBus._assert_same_firmware = original
+        FeetechMotorsBus._assert_same_firmware, FeetechMotorsBus._sync_read = saved

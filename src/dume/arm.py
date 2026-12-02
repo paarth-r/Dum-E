@@ -98,12 +98,17 @@ def assert_zero_drive_modes(calibration) -> None:
 
 
 def tolerate_mixed_firmware() -> None:
-    """Downgrade lerobot's "all motors on one firmware" connect check to a warning.
+    """Let an arm with mixed servo firmware (a spare on 3.10 among 3.9s) connect and read.
 
-    lerobot refuses to connect when the STS3215s report different firmware versions, which is
-    exactly what a spare motor produces (e.g. 3.10 among 3.9s). dume only uses registers that
-    are stable across these point releases, so warn with the versions and carry on rather than
-    demand a Windows-only reflash. Idempotent; call before any SOFollower connects.
+    Two lerobot behaviours are patched, both no-ops when every motor is on one version:
+
+    * the connect-time "all motors on one firmware" check warns instead of raising;
+    * group reads (``sync_read``) are split per firmware version. Measured on the SO-101: a
+      3.10 motor times its reply slot differently, so when it sits third or later in one group
+      read it transmits over the previous motor's last bytes and every read fails with
+      "Incorrect status packet". One group read per version never mixes the two timings.
+
+    Idempotent; call before any SOFollower connects.
     """
     from lerobot.motors.feetech import FeetechMotorsBus
 
@@ -112,16 +117,36 @@ def tolerate_mixed_firmware() -> None:
 
     def _warn_mixed_firmware(self) -> None:
         versions = self._read_firmware_version(self.ids, raise_on_error=True)
-        if len(set(versions.values())) != 1:
+        self._dume_fw_version = dict(versions) if len(set(versions.values())) != 1 else None
+        if self._dume_fw_version:
             print(
                 f"dume: warning: motors report mixed firmware versions {versions}; continuing "
-                "(lerobot would refuse). If a joint misbehaves, flash them alike with Feetech's "
-                "software.",
+                "(lerobot would refuse) and reading each version as its own group. If a joint "
+                "misbehaves, flash them alike with Feetech's software.",
                 file=sys.stderr,
             )
 
+    original_sync_read = FeetechMotorsBus._sync_read
+
+    def _sync_read_per_firmware(self, addr, length, motor_ids, **kwargs):
+        versions = getattr(self, "_dume_fw_version", None)
+        groups: dict[object, list[int]] = {}
+        for id_ in motor_ids:
+            groups.setdefault(versions.get(id_) if versions else None, []).append(id_)
+        if len(groups) < 2:
+            return original_sync_read(self, addr, length, motor_ids, **kwargs)
+        values: dict[int, int] = {}
+        comm = None
+        for ids in groups.values():
+            part, part_comm = original_sync_read(self, addr, length, ids, **kwargs)
+            values.update(part)
+            if comm is None or not self._is_comm_success(part_comm):
+                comm = part_comm  # report the failing group's status if any group failed
+        return {id_: values[id_] for id_ in motor_ids}, comm
+
     _warn_mixed_firmware._dume_tolerant = True
     FeetechMotorsBus._assert_same_firmware = _warn_mixed_firmware
+    FeetechMotorsBus._sync_read = _sync_read_per_firmware
 
 
 @runtime_checkable
