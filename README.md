@@ -28,7 +28,8 @@ Named after DUM-E, Tony Stark's clumsy robot arm.
 ## What you need
 
 - A LeRobot **SO-101 follower** arm (Feetech STS3215 servos) on USB, calibrated once with
-  `dume calibrate`.
+  `dume calibrate`. A replacement servo on a different firmware version (say 3.10 among 3.9s)
+  is fine: `dume` prints a warning where lerobot alone would refuse to connect.
 - An **Xbox controller** (wireless Series X pad tested) or just the keyboard for the sim.
 - **macOS on Apple silicon** is the tested platform. Linux should work but is unverified.
 - **Python 3.12+** (lerobot 0.5 requires it) and [uv](https://github.com/astral-sh/uv).

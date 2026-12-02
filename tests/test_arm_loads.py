@@ -92,3 +92,35 @@ def test_pybullet_arm_loads_hold_gravity():
         assert np.sign(loads[1]) == np.sign(tau_g[1])
     finally:
         renderer.disconnect()
+
+
+def test_mixed_firmware_warns_instead_of_refusing(capsys):
+    """A spare motor on newer firmware must not block connect (lerobot hard-fails on it)."""
+    from lerobot.motors.feetech import FeetechMotorsBus
+
+    from dume.arm import tolerate_mixed_firmware
+
+    original = FeetechMotorsBus._assert_same_firmware
+    try:
+        tolerate_mixed_firmware()
+        tolerate_mixed_firmware()  # idempotent
+
+        class _Bus:
+            ids = [1, 2, 3]
+            motors = {"shoulder_pan": None, "shoulder_lift": None, "elbow_flex": None}
+
+            def _read_firmware_version(self, ids, raise_on_error=False):
+                return {1: "3.9", 2: "3.9", 3: "3.10"}
+
+        FeetechMotorsBus._assert_same_firmware(_Bus())  # must not raise
+        err = capsys.readouterr().err
+        assert "3.10" in err and "firmware" in err
+
+        class _Same(_Bus):
+            def _read_firmware_version(self, ids, raise_on_error=False):
+                return {1: "3.9", 2: "3.9", 3: "3.9"}
+
+        FeetechMotorsBus._assert_same_firmware(_Same())
+        assert capsys.readouterr().err == ""
+    finally:
+        FeetechMotorsBus._assert_same_firmware = original

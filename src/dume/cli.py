@@ -38,7 +38,7 @@ def cmd_find_port(args) -> int:
 
 
 def cmd_calibrate(args) -> int:
-    from dume.arm import resolve_serial_port
+    from dume.arm import resolve_serial_port, tolerate_mixed_firmware
 
     cfg = ControllerConfig()
     # Resolve like SO101Arm.connect does, so a missing default (e.g. the by-id path inside the
@@ -54,6 +54,7 @@ def cmd_calibrate(args) -> int:
         f"--robot.port={port}",
         f"--robot.id={args.id or cfg.robot_id}",
     ]
+    tolerate_mixed_firmware()
     lerobot_calibrate.main()
     return 0
 

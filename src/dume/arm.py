@@ -97,6 +97,33 @@ def assert_zero_drive_modes(calibration) -> None:
         )
 
 
+def tolerate_mixed_firmware() -> None:
+    """Downgrade lerobot's "all motors on one firmware" connect check to a warning.
+
+    lerobot refuses to connect when the STS3215s report different firmware versions, which is
+    exactly what a spare motor produces (e.g. 3.10 among 3.9s). dume only uses registers that
+    are stable across these point releases, so warn with the versions and carry on rather than
+    demand a Windows-only reflash. Idempotent; call before any SOFollower connects.
+    """
+    from lerobot.motors.feetech import FeetechMotorsBus
+
+    if getattr(FeetechMotorsBus._assert_same_firmware, "_dume_tolerant", False):
+        return
+
+    def _warn_mixed_firmware(self) -> None:
+        versions = self._read_firmware_version(self.ids, raise_on_error=True)
+        if len(set(versions.values())) != 1:
+            print(
+                f"dume: warning: motors report mixed firmware versions {versions}; continuing "
+                "(lerobot would refuse). If a joint misbehaves, flash them alike with Feetech's "
+                "software.",
+                file=sys.stderr,
+            )
+
+    _warn_mixed_firmware._dume_tolerant = True
+    FeetechMotorsBus._assert_same_firmware = _warn_mixed_firmware
+
+
 @runtime_checkable
 class ArmIO(Protocol):
     name: str
@@ -136,6 +163,7 @@ class SO101Arm:
         from lerobot.robots.so_follower.config_so_follower import SOFollowerRobotConfig
         from lerobot.robots.so_follower.so_follower import SOFollower
 
+        tolerate_mixed_firmware()
         # Auto-resolve so a changed usbmodem suffix doesn't require editing the config.
         self.port = resolve_serial_port(self.port)
         cfg = SOFollowerRobotConfig(
