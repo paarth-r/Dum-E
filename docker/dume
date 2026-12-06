@@ -19,7 +19,7 @@ IMAGE="${DUME_IMAGE:-dume:latest}"
 DOCKER=(docker)
 docker info >/dev/null 2>&1 || DOCKER=(sudo docker)  # not in the docker group yet
 
-mkdir -p "$HOME/.dume" "$HOME/.cache/huggingface" "$HOME/.cache/dume-home"
+mkdir -p "$HOME/.dume" "$HOME/.cache/huggingface" "$HOME/.cache/dume-home" "$HOME/.cache/dume-pyc"
 
 args=(
     --rm --init --name "dume-$$"
@@ -29,6 +29,9 @@ args=(
     -v "$HOME/.dume:$HOME/.dume"
     -v "$HOME/.cache/huggingface:$HOME/.cache/huggingface"
     -v "$REPO:/work"
+    # Compiled bytecode: the image ships almost none and its venv is root-owned, so without
+    # this every start recompiles torch/pandas/lerobot from source (24 s vs 8 s on the Xavier).
+    -v "$HOME/.cache/dume-pyc:/pyc" -e PYTHONPYCACHEPREFIX=/pyc
     --network host
 )
 [ -t 0 ] && [ -t 1 ] && args+=(-it)

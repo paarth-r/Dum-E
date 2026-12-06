@@ -94,6 +94,8 @@ The arm can hang off a Linux box with no display or Bluetooth (tested on a Jetso
 Its OS is too old for lerobot's wheels, so `docker/` builds an Ubuntu 24.04 runtime and
 `docker/dume` runs any `dume` command inside it with the arm, `/dev/input`, `~/.dume` and the
 calibration passed through. The repo is bind-mounted, so code changes need no rebuild.
+Compiled Python bytecode is kept in `~/.cache/dume-pyc` on the host, so only the first start
+after a build pays to compile the libraries (about 24 s to load lerobot, then about 8 s).
 
 ```bash
 docker build -t dume -f docker/Dockerfile docker     # once, on the Jetson

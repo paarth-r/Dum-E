@@ -1,4 +1,5 @@
-"""A spinner for the slow part of startup (importing lerobot/torch/placo: ~1 min on a Jetson).
+"""A spinner for the slow part of startup (importing lerobot/torch/placo: ~8 s on a Jetson
+with docker/dume's bytecode cache warm, ~24 s on the first start after an image build).
 
 On exit it also discards anything typed while loading, so an impatient Enter can't silently
 answer the first interactive prompt (e.g. calibration's "move to the middle, press ENTER").
