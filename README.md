@@ -224,6 +224,13 @@ first and `stow` after. From folded at rest in front of the base (where it lies 
 for example straight after `dume calibrate`) it rises to READY and folds back after. Ctrl-C stops
 in place with the arm holding.
 
+`--surface-mm T` (0 for the bare desk the base is screwed to, or a mat's thickness) turns the
+landing heights into an absolute error: how far above the model the real jaw tip is. A constant
+error at every reach points at a joint zero, not sag: the elbow moves the tip about 2 mm per
+degree at any reach. `~/.dume/joint_trim.json` (`{"elbow_flex": -7.3}`, degrees by motor name)
+corrects a zero without redoing the calibration: the trim is added to what the servos report
+and taken off what they are sent. `DUME_JOINT_TRIM_FILE=` (empty) turns it off.
+
 Once `~/.dume/sag.json` exists, pose moves (`dume goto`, `DumeArm.goto` / `follow_path`) aim
 above the asked height by the droop at that reach, so the tip lands where it was asked to. The
 correction is capped at 20 mm and never lowers a target. Stick teleop, macros and joint-space

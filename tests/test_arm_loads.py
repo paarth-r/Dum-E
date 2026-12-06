@@ -148,3 +148,42 @@ def test_mixed_firmware_warns_and_reads_each_version_separately(capsys):
         assert calls == [[1, 2, 3, 4]]
     finally:
         FeetechMotorsBus._assert_same_firmware, FeetechMotorsBus._sync_read = saved
+
+
+def test_joint_trim_shifts_readings_and_commands_in_opposite_directions(tmp_path):
+    """True angle = servo angle + trim: reads add it, writes take it off, so a pose read back
+    and re-sent lands on the same servo position."""
+    import json
+
+    import numpy as np
+
+    from dume.arm import MOTOR_ORDER, SO101Arm, load_joint_trim
+
+    f = tmp_path / "trim.json"
+    f.write_text(json.dumps({"elbow_flex": -7.3}))
+    trim = load_joint_trim(f)
+    assert trim[MOTOR_ORDER.index("elbow_flex")] == -7.3 and np.count_nonzero(trim) == 1
+    assert not load_joint_trim("").any() and not load_joint_trim(tmp_path / "missing.json").any()
+
+    class FakeRobot:
+        def __init__(self):
+            self.sent = None
+
+        def get_observation(self):
+            return {f"{m}.pos": 10.0 for m in MOTOR_ORDER}
+
+        def send_action(self, action):
+            self.sent = action
+
+    arm = SO101Arm("/dev/null", "x", joint_trim=trim)
+    arm._robot = FakeRobot()
+    q = arm.read_joints()
+    assert q[2] == 10.0 - 7.3 and q[1] == 10.0
+    arm.write_joints(q)
+    assert arm._robot.sent["elbow_flex.pos"] == 10.0
+
+
+def test_the_test_suite_never_reads_a_real_joint_trim():
+    from dume.config import ControllerConfig
+
+    assert ControllerConfig().joint_trim_file == ""

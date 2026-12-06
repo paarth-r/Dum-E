@@ -13,7 +13,7 @@ import time
 import numpy as np
 
 from dume import geometry as g
-from dume.arm import ArmIO, SimArm, SO101Arm
+from dume.arm import ArmIO, SimArm, SO101Arm, load_joint_trim
 from dume.config import ControllerConfig
 from dume.controller import Controller
 from dume.input_xbox import Command
@@ -43,6 +43,7 @@ class DumeArm:
                 self.config.port,
                 self.config.robot_id,
                 gripper_servo_p=self.config.gripper_servo_p,
+                joint_trim=load_joint_trim(self.config.joint_trim_file),
             )
         self.controller = Controller(
             self.config, self.arm, self.kin, poses or PoseStore()

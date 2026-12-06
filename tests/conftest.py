@@ -6,6 +6,7 @@ import os
 
 # A sag curve measured on a real arm (~/.dume/sag.json) must never change what the tests see.
 os.environ["DUME_SAG_FILE"] = ""
+os.environ["DUME_JOINT_TRIM_FILE"] = ""
 
 collect_ignore = []
 if importlib.util.find_spec("pybullet") is None:

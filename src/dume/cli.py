@@ -144,11 +144,12 @@ def _status_printer(every: int = 5):
 
 
 def cmd_save_pose(args) -> int:
-    from dume.arm import MOTOR_ORDER, SO101Arm
+    from dume.arm import MOTOR_ORDER, SO101Arm, load_joint_trim
     from dume.poses import DEFAULT_JOINT_STORE, JointPoseStore
 
     cfg = ControllerConfig()
-    arm = SO101Arm(args.port or cfg.port, args.id or cfg.robot_id)
+    arm = SO101Arm(args.port or cfg.port, args.id or cfg.robot_id,
+                   joint_trim=load_joint_trim(cfg.joint_trim_file))
     arm.connect()
     try:
         if not arm.is_calibrated():
@@ -727,6 +728,11 @@ def cmd_sag_probe(args) -> int:
         for r, d, v, u in zip(fit.reach, fit.droop, fit.visible, fit.invisible):
             print(f"{r * 100:9.1f}{d * 1000:10.1f}{v * 1000:14.1f}{u * 1000:15.1f}")
         print("Reach is measured from the pan axis. Droop is relative to the closest reach.")
+        if args.surface_mm is not None and fit.z_contact_cmd:
+            errs = [sag.height_error(z, args.surface_mm / 1000.0) * 1000 for z in fit.z_contact_cmd]
+            print(f"\nAgainst a surface {args.surface_mm:g} mm above the desk the base sits on, the real jaw tip is "
+                  f"{np.mean(errs):+.1f} mm above where the model puts it (per reach: "
+                  + " ".join(f"{e:+.1f}" for e in errs) + ").")
         if args.manual:
             print(f"\n{'reach cm':>9}{'your press mm':>15}{'measured mm':>13}{'auto fit mm':>13}{'fit - press':>13}")
             for d in sorted(done, key=lambda d: d.reach):
@@ -857,6 +863,9 @@ def build_parser() -> argparse.ArgumentParser:
     psg.add_argument("--speed", type=float, default=25.0, help="joint speed to and from READY, deg/s")
     psg.add_argument("--out", help="JSON path (default: ~/.dume/sag.json; --sim saves only if given)")
     psg.add_argument("--yes", action="store_true", help="skip the clear-the-desk prompt")
+    psg.add_argument("--surface-mm", type=float, default=None, metavar="T",
+                     help="height of the touched surface above the desk the base is screwed to (0 = bare "
+                          "desk, or a mat's thickness); reports the absolute height error")
     psg.add_argument("--manual", action="store_true",
                      help="you press c when the tip touches; printed beside the automatic contact fit")
     psg.add_argument("--descent-speed", type=float, default=4.0,

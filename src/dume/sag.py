@@ -37,6 +37,16 @@ DEFAULT_SAG_FILE = Path.home() / ".dume" / "sag.json"
 LOAD_JOINTS = (1, 2, 3)  # shoulder_lift, elbow_flex, wrist_flex
 
 
+BASE_BOTTOM_Z = -0.0024   # underside of the base in the arm's frame: the desk it is screwed to
+JAW_PAST_TIP = 0.0063     # the fixed jaw's physical end, past the model's tip point
+
+
+def height_error(z_contact_cmd: float, surface: float = 0.0) -> float:
+    """How far above the model the real jaw tip is (m), from one touch on a surface ``surface``
+    metres above the desk the base sits on. Positive: the arm is higher than it believes."""
+    return (BASE_BOTTOM_Z + surface) - (z_contact_cmd - JAW_PAST_TIP)
+
+
 def is_resting(q) -> bool:
     """True if the arm is folded on its stops in front of the base (torque-off rest pose)."""
     q = np.asarray(q, dtype=float)

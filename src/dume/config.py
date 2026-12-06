@@ -160,6 +160,11 @@ class ControllerConfig:
         "DUME_SAG_FILE", os.path.join(os.path.expanduser("~"), ".dume", "sag.json")))
     sag_compensation: bool = True
 
+    # Joint zero trims (degrees, by motor name) added to what the servos report, for a joint whose
+    # calibrated zero is off. No file means no trim. DUME_JOINT_TRIM_FILE overrides; empty = off.
+    joint_trim_file: str = field(default_factory=lambda: os.environ.get(
+        "DUME_JOINT_TRIM_FILE", os.path.join(os.path.expanduser("~"), ".dume", "joint_trim.json")))
+
     # Planner (goto / pose moves)
     plan_max_linear_vel: float = 0.15  # m/s
     plan_max_linear_acc: float = 0.30  # m/s^2

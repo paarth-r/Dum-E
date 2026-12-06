@@ -149,6 +149,27 @@ def tolerate_mixed_firmware() -> None:
     FeetechMotorsBus._sync_read = _sync_read_per_firmware
 
 
+def load_joint_trim(path) -> np.ndarray:
+    """Per-joint zero corrections in degrees, MOTOR_ORDER (true angle = servo angle + trim).
+
+    The file is ``{"elbow_flex": -7.3, ...}``; joints left out are 0. A missing, empty or
+    unreadable path means no trim. Lets a joint whose calibrated zero is off (found by touching
+    the desk, see ``dume sag-probe``) be put right without redoing or rewriting the calibration.
+    """
+    import json
+
+    trim = np.zeros(len(MOTOR_ORDER))
+    if not path:
+        return trim
+    try:
+        data = json.loads(open(os.path.expanduser(str(path))).read())
+        for i, m in enumerate(MOTOR_ORDER):
+            trim[i] = float(data.get(m, 0.0))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return np.zeros(len(MOTOR_ORDER))
+    return trim
+
+
 @runtime_checkable
 class ArmIO(Protocol):
     name: str
@@ -177,7 +198,9 @@ class SO101Arm:
         *,
         disable_torque_on_disconnect: bool = True,
         gripper_servo_p: int | None = None,
+        joint_trim=None,
     ):
+        self.joint_trim = np.zeros(len(MOTOR_ORDER)) if joint_trim is None else np.asarray(joint_trim, float)
         self.port = port
         self.robot_id = robot_id
         self._disable_torque = disable_torque_on_disconnect
@@ -233,7 +256,7 @@ class SO101Arm:
 
     def read_joints(self) -> np.ndarray:
         obs = self._robot.get_observation()
-        return np.array([obs[f"{m}.pos"] for m in MOTOR_ORDER], dtype=float)
+        return np.array([obs[f"{m}.pos"] for m in MOTOR_ORDER], dtype=float) + self.joint_trim
 
     def read_loads(self) -> np.ndarray:
         """Per-motor ``Present_Load`` in raw signed servo units (~+-1000 full scale), MOTOR_ORDER.
@@ -252,7 +275,7 @@ class SO101Arm:
         return float(vals[MOTOR_ORDER[0]]) / 10.0
 
     def write_joints(self, joints) -> None:
-        joints = np.asarray(joints, dtype=float)
+        joints = np.asarray(joints, dtype=float) - self.joint_trim
         action = {f"{m}.pos": float(joints[i]) for i, m in enumerate(MOTOR_ORDER)}
         self._robot.send_action(action)
 
