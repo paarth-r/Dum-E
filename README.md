@@ -195,6 +195,30 @@ slow (25 deg/s) joint-space line checked along its whole length. From stowed it 
 per-joint scale, offset, friction and sag land in `~/.dume/gravity/sweep-<time>.json`. Design and the follow-ons (grasp sensing, collision detection, compliance,
 zero-g) live in `docs/superpowers/specs/2026-09-08-force-sensing-design.md`.
 
+## Sag compensation (`dume sag-probe`)
+
+The tip ends up lower than the kinematics say, more so the further it reaches: the servos stop
+short under load, and the links and gearboxes flex in ways the encoders never see. `sag-probe`
+measures the total by touching the desk, with no gravity model involved:
+
+```bash
+.venv/bin/dume sag-probe --sim               # fake arm with a known droop; prints truth to compare
+.venv/bin/dume sag-probe                     # real arm: about 3 min, prompts before moving
+```
+
+With the gripper pointing straight down and pan at 0, it lowers the tip 1 mm at a time at eight
+reaches (tip 12 to 26 cm in front of the base). Above the desk the measured tip height follows
+the commanded one; once the tip lands it stops following, and the break between the two is the
+contact. The desk is flat, so the change in landing height from reach to reach is the droop.
+The table it prints splits that into the part the encoders see and the part they do not. The
+curve lands in `~/.dume/sag.json` (a run with fewer than three clean touches, or an aborted
+one, is saved aside and does not replace it).
+
+The curve is relative to the closest reach, it is for an empty gripper pointing down, and it
+is only right for moves that come down onto their target (the servos stop short by different
+amounts depending on which side they arrive from). From stowed the command plays `unstow`
+first and `stow` after; Ctrl-C stops in place with the arm holding.
+
 ## Simulation (`dume sim`)
 
 A PyBullet harness that runs the exact control stack over a kinematic arm — no hardware needed.
@@ -227,6 +251,7 @@ input_xbox / input_keyboard  -->  Command  -->  controller  -->  arm (ArmIO)
 | `arm.py` | `ArmIO` protocol; `SO101Arm` (hardware via lerobot) and `SimArm` (kinematic stand-in) |
 | `sim_world.py` | PyBullet scene, renderer, `PyBulletArm` (physics-backed `ArmIO`), GUI navigation |
 | `forces.py` | `ForceEstimator`: load minus gravity, filtered, mapped to an end-effector wrench |
+| `sag.py` | desk-touch droop probe, the droop-versus-reach curve, and a fake sagging arm for tests |
 | `macros.py`, `poses.py` | hand-guided recordings and named joint setpoints, persisted under `~/.dume/` |
 | `input_xbox.py`, `input_keyboard.py`, `input_terminal.py` | pad, sim keyboard and SSH-terminal keyboard into a shared `Command` |
 | `input_remote.py` | Xbox pad streamed over UDP from another machine (`pad-send` / `run --remote-pad`) |

@@ -350,6 +350,12 @@ class SagCurve:
 
 # ---- a fake arm that sags (tests and `dume sag-probe --sim`) ------------------------------
 
+def demo_droop(reach: float) -> float:
+    """The droop `dume sag-probe --sim` gives its fake arm: about 1 mm close in, 7 mm far out."""
+    r = max(reach - 0.05, 0.0)
+    return 0.001 + 0.012 * r + 0.12 * r * r
+
+
 class SaggyArm:
     """``ArmIO`` whose tip droops by ``droop(reach)`` and cannot go below ``desk_z``.
 

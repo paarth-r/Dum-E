@@ -634,6 +634,107 @@ def cmd_gravity_sweep(args) -> int:
                 play_macro(arm, stow)
     return 1 if aborted else 0
 
+def cmd_sag_probe(args) -> int:
+    """Measure how far the tip droops across the reach by touching the desk.
+
+    Gripper straight down, pan at 0: the tip is lowered 1 mm at a time at each reach until the
+    measured height stops following the commanded one (it has landed). The desk is flat, so
+    the change in landing height from reach to reach is the droop. Saved to ``~/.dume/sag.json``,
+    which pose moves (``goto``) then use to raise their targets. No gravity model involved.
+    From stowed it plays ``unstow`` first and ``stow`` after. Ctrl-C stops in place.
+    """
+    from dume import gravity_sweep as gs
+    from dume import sag
+    from dume.macros import MacroStore, play_macro
+    from dume.service import DumeArm
+
+    cfg = ControllerConfig()
+    xs = [float(x) for x in args.reach] if args.reach else sag.default_reaches()
+    if args.sim:
+        from dume.kinematics import Kinematics
+
+        fake = sag.SaggyArm(Kinematics(cfg.urdf_path, cfg.ee_frame), sag.demo_droop, encoder_noise_deg=0.03)
+        ctx = DumeArm(config=cfg, arm=fake)
+    else:
+        ctx = DumeArm(config=cfg)
+    with ctx as arm:
+        io, kin = arm.arm, arm.kin
+        if not args.sim and not io.is_calibrated():
+            print("Arm is not calibrated. Run `dume calibrate` first.", file=sys.stderr)
+            return 2
+        q = io.read_joints()
+        macros = MacroStore()
+        unstowed = False
+        if q[0] < -60:  # parked on the stow side
+            unstow = macros.by_name("unstow")
+            if unstow is None:
+                print("Arm looks stowed but there is no 'unstow' macro. Unstow it first.", file=sys.stderr)
+                return 2
+            print("Unstowing (macro 'unstow')...")
+            if not play_macro(arm, unstow):
+                print("Unstow did not finish; stopping.", file=sys.stderr)
+                return 1
+            unstowed = True
+            q = io.read_joints()
+        if not gs.segment_ok(kin, q, gs.READY):
+            print(f"No safe straight path from the current pose {np.round(q, 1)} to READY "
+                  f"{np.round(gs.READY, 1)}. Move the arm near READY (or stow it) first.", file=sys.stderr)
+            return 2
+        print(f"{len(xs)} touches, tip {xs[0] * 100:.0f} to {xs[-1] * 100:.0f} cm in front of the base, "
+              f"about {len(xs) * 25} s. Pan stays at 0.")
+        print("The tip presses the desk lightly each time. Ctrl-C stops in place (the arm holds).")
+        if not args.sim and not args.yes:
+            input("Clear the desk in front of the arm, then press Enter to start... ")
+        realtime = not args.sim
+        done: list = []
+
+        def progress(i, n, d):
+            done.append(d)
+            where = f"landed at z {d.knee.z_cmd * 1000:+6.1f} mm" if d.knee.found else f"no contact ({d.stop})"
+            print(f"  [{i}/{n}] reach {d.reach * 100:4.1f} cm  {where}")
+
+        aborted = False
+        try:
+            if gs.move_slow(io, q, gs.READY, speed_dps=args.speed, dt=cfg.dt, realtime=realtime):
+                finished = sag.run_probe(io, kin, xs, z_start=args.z_start, floor=args.floor, step=args.step / 1000.0,
+                                         joint_speed_dps=args.speed, dt=cfg.dt, realtime=realtime,
+                                         on_progress=progress)
+                aborted = len(finished) < len(xs)
+                gs.move_slow(io, io.read_joints(), gs.READY, speed_dps=args.speed, dt=cfg.dt, realtime=realtime)
+        except KeyboardInterrupt:
+            aborted = True
+            print("\nStopped; the arm is holding where it is.")
+        fit = sag.fit_probe(done)
+        print(f"\n{'reach cm':>9}{'droop mm':>10}{'encoders see':>14}{'unseen (flex)':>15}")
+        for r, d, v, u in zip(fit.reach, fit.droop, fit.visible, fit.invisible):
+            print(f"{r * 100:9.1f}{d * 1000:10.1f}{v * 1000:14.1f}{u * 1000:15.1f}")
+        print("Reach is measured from the pan axis. Droop is relative to the closest reach.")
+        if args.sim:
+            truth = [sag.demo_droop(r) - sag.demo_droop(fit.reach[0]) for r in fit.reach]
+            print("sim truth mm:", " ".join(f"{t * 1000:.1f}" for t in truth))
+        meta = {"sim": bool(args.sim), "aborted": aborted, "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "settings": {k: getattr(args, k) for k in ("speed", "step", "z_start", "floor")}}
+        good = len(fit.reach) >= 3 and not aborted
+        if args.out:
+            out = Path(args.out)
+        elif args.sim:
+            out = None  # a simulated curve must never become the real arm's calibration
+        elif good:
+            out = sag.DEFAULT_SAG_FILE
+        else:
+            out = Path.home() / ".dume" / time.strftime("sag-partial-%Y%m%d-%H%M%S.json")
+            print("Too few clean touches to trust; not replacing the active curve.")
+        if out is not None:
+            sag.save(out, fit, done, meta=meta)
+            print(f"Saved {out}")
+        if unstowed and not aborted:
+            stow = macros.by_name("stow")
+            if stow is not None:
+                arm.controller._sync_to_joints(io.read_joints())
+                print("Stowing (macro 'stow')...")
+                play_macro(arm, stow)
+    return 1 if aborted else 0
+
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="dume", description=__doc__.split("\n")[0])
@@ -717,6 +818,17 @@ def build_parser() -> argparse.ArgumentParser:
     pg.add_argument("--out", help="JSON path (default: ~/.dume/gravity/sweep-<time>.json)")
     pg.add_argument("--yes", action="store_true", help="skip the clear-the-space prompt")
 
+    psg = sub.add_parser("sag-probe", help="touch the desk across the reach; measure and save the tip droop")
+    psg.add_argument("--sim", action="store_true", help="run against a fake arm with a known droop")
+    psg.add_argument("--reach", type=float, nargs="+", metavar="X",
+                     help="tip distances in front of the base, m (default: 8 from 0.12 to 0.26)")
+    psg.add_argument("--step", type=float, default=1.0, help="descent step, mm (default: 1)")
+    psg.add_argument("--z-start", type=float, default=0.03, help="height the first descent starts from, m")
+    psg.add_argument("--floor", type=float, default=-0.07, help="lowest height ever commanded, m")
+    psg.add_argument("--speed", type=float, default=25.0, help="joint speed to and from READY, deg/s")
+    psg.add_argument("--out", help="JSON path (default: ~/.dume/sag.json; --sim saves only if given)")
+    psg.add_argument("--yes", action="store_true", help="skip the clear-the-desk prompt")
+
     sub.add_parser("shell", help="load once, then run commands at a dume> prompt (also: bare `dume`)")
 
     psim = sub.add_parser("sim", help="interactive PyBullet sim, Xbox-driven")
@@ -728,7 +840,7 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-_HARDWARE_COMMANDS = {"save-pose", "run", "record", "goto", "feel", "gravity-sweep"}
+_HARDWARE_COMMANDS = {"save-pose", "run", "record", "goto", "feel", "gravity-sweep", "sag-probe"}
 
 
 def _preload() -> None:
@@ -745,6 +857,7 @@ Commands (same flags as on the command line; `<command> -h` for details):
   record                                             record a macro onto a digit key
   calibrate                                          SO-101 calibration
   feel | goto X Y Z R P Y | find-port | axes
+  gravity-sweep | sag-probe                          calibration runs
   help, exit (or Ctrl-D)"""
 
 
@@ -812,6 +925,7 @@ _COMMANDS = {
     "sim": cmd_sim,
     "feel": cmd_feel,
     "gravity-sweep": cmd_gravity_sweep,
+    "sag-probe": cmd_sag_probe,
     "shell": cmd_shell,
 }
 

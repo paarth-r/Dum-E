@@ -118,3 +118,21 @@ def test_probe_stops_when_aborted(kin):
 
     descents = sag.run_probe(arm, kin, sag.default_reaches(), realtime=False, abort=abort)
     assert len(descents) < len(sag.default_reaches())
+
+
+# ---- CLI ---------------------------------------------------------------------------------
+
+def test_cli_sim_probe_saves_a_usable_curve_only_where_told(tmp_path, monkeypatch, capsys):
+    from dume import cli
+
+    active = tmp_path / "active.json"
+    monkeypatch.setattr(sag, "DEFAULT_SAG_FILE", active)
+    out = tmp_path / "probe.json"
+    assert cli.cmd_sag_probe(cli.build_parser().parse_args(["sag-probe", "--sim", "--out", str(out)])) == 0
+    curve = sag.SagCurve.load(out)
+    far = curve.reach[-1]
+    assert curve(far) == pytest.approx(sag.demo_droop(far) - sag.demo_droop(curve.reach[0]), abs=5e-4)
+    assert "droop mm" in capsys.readouterr().out
+    # A simulated run never becomes the real arm's calibration.
+    assert cli.cmd_sag_probe(cli.build_parser().parse_args(["sag-probe", "--sim"])) == 0
+    assert not active.exists()
