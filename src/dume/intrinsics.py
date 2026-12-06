@@ -136,7 +136,7 @@ class Intrinsics:
         if dist.size not in (5, 8, 12, 14):
             raise ValueError(f"Expected 5, 8, 12 or 14 distortion terms (OpenCV pinhole order), got {dist.size}.")
         w, h = int(image_size[0]), int(image_size[1])
-        if not (0.2 * w < K[0, 2] < 0.8 * w and 0.2 * h < K[1, 2] < 0.8 * h):
+        if not (0.35 * w < K[0, 2] < 0.65 * w and 0.35 * h < K[1, 2] < 0.65 * h):
             raise ValueError(f"Principal point ({K[0, 2]:.0f}, {K[1, 2]:.0f}) is not near the middle of a "
                              f"{w}x{h} image; was this solved at another resolution?")
         return cls(K.tolist(), dist.tolist(), [w, h], float(rms_px), [],
