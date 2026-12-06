@@ -45,7 +45,7 @@ Paarth picked 2, with 1 to be revisited once float mode works.
 ### Measure: `dume sag-probe`
 
 - Pan stays at 0. The gripper points straight down (lift + elbow + wrist = 90 deg), jaw
-  closed, the pose a pick uses. Seven reaches, tip x from 0.12 to 0.30 m.
+  closed, the pose a pick uses. Eight reaches, tip x from 0.12 to 0.26 m (as far as the tip can point straight down).
 - At each reach the tip starts above the desk and steps down 1 mm at a time. Each step
   settles, then averages the measured joints and `Present_Load`.
 - Contact shows up as the measured tip height (FK of the measured joints) no longer following
@@ -75,7 +75,7 @@ right for moves that come down onto the target.
   constant outside them, clamped to a maximum (20 mm).
 - `Controller._solve_and_limit` (pose mode: `goto` and programmatic targets) raises the IK
   target's z by `curve(reach)`, reach being the tip's horizontal distance from the pan axis.
-  Telemetry keeps reporting against the uncorrected target the caller asked for.
+  Telemetry still shows the target the caller asked for.
 - Velocity jog (stick teleop) is left alone: the human closes that loop by eye (Claude's
   call).
 - `ControllerConfig.sag_file` defaults to `~/.dume/sag.json`; `sag_compensation: bool = True`
@@ -83,7 +83,7 @@ right for moves that come down onto the target.
 
 ### Safety on the real arm
 
-Pan 0 only, forward, at most 0.30 m. 1 mm steps. Stop on contact. Hard floor on commanded
+Pan 0 only, forward, at most 0.26 m. 1 mm steps. Stop on contact. Hard floor on commanded
 height. Ctrl-C holds in place. From stowed it plays `unstow` first and `stow` after, like
 `gravity-sweep`.
 

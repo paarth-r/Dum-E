@@ -1,0 +1,120 @@
+"""Sag probe: pose solver, knee fit, droop curve, and the probe end to end on a fake arm."""
+
+import json
+
+import numpy as np
+import pytest
+
+from dume import sag
+from dume.kinematics import Kinematics
+
+
+@pytest.fixture(scope="module")
+def kin():
+    return Kinematics()
+
+
+def true_droop(reach):
+    """The fake arm's height error: 1 mm near the base growing to about 9 mm at 0.26 m reach."""
+    return 0.001 + 0.12 * max(reach - 0.05, 0.0) ** 2 + 0.012 * max(reach - 0.05, 0.0)
+
+
+# ---- pose solver -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("x", [0.12, 0.20, 0.26])
+@pytest.mark.parametrize("z", [-0.04, 0.03])
+def test_solve_down_puts_the_tip_where_asked_pointing_down(kin, x, z):
+    q = sag.solve_down(kin, x, z)
+    assert q is not None
+    T = kin.fk(q)
+    assert T[0, 3] == pytest.approx(x, abs=1e-4)
+    assert T[2, 3] == pytest.approx(z, abs=1e-4)
+    assert q[0] == 0.0 and q[4] == 0.0
+    assert q[1] + q[2] + q[3] == pytest.approx(sag.PROBE_PITCH)
+    assert T[2, 2] < -0.99  # the gripper's approach axis points straight down
+
+
+def test_solve_down_refuses_what_it_cannot_reach(kin):
+    assert sag.solve_down(kin, 0.45, 0.0) is None
+
+
+def test_reach_is_the_distance_from_the_pan_axis(kin):
+    q = sag.solve_down(kin, 0.2, 0.0)
+    r0 = sag.reach_of(kin, kin.fk(q)[:3, 3])
+    q_turned = q.copy()
+    q_turned[0] = 70.0
+    assert sag.reach_of(kin, kin.fk(q_turned)[:3, 3]) == pytest.approx(r0, abs=1e-6)
+    assert 0.1 < r0 < 0.2
+
+
+# ---- knee fit ----------------------------------------------------------------------------
+
+def test_find_knee_recovers_the_contact_height_between_steps():
+    z_cmd = np.arange(0.020, -0.0125, -0.001)
+    contact, lag = 0.00437, 0.003
+    z_meas = np.where(z_cmd > contact, z_cmd - lag, contact - lag - 0.15 * (contact - z_cmd))
+    z_meas = z_meas + np.random.default_rng(0).normal(0, 1e-4, z_cmd.size)
+    knee = sag.find_knee(z_cmd, z_meas)
+    assert knee.found
+    assert knee.z_cmd == pytest.approx(contact, abs=3e-4)
+    assert knee.z_meas == pytest.approx(contact - lag, abs=3e-4)
+
+
+def test_find_knee_reports_no_contact_on_a_straight_descent():
+    z_cmd = np.arange(0.020, -0.010, -0.001)
+    assert not sag.find_knee(z_cmd, z_cmd - 0.002).found
+
+
+# ---- droop curve -------------------------------------------------------------------------
+
+def test_curve_interpolates_holds_the_ends_and_clamps():
+    c = sag.SagCurve([0.10, 0.20, 0.30], [0.0, 0.004, 0.050])
+    assert c(0.15) == pytest.approx(0.002)
+    assert c(0.05) == 0.0
+    assert c(0.20) == pytest.approx(0.004)
+    assert c(0.40) == sag.MAX_CORRECTION  # 50 mm asked for, clamped
+    assert sag.SagCurve([0.1, 0.2], [0.0, -0.01])(0.2) == 0.0  # never pushes the tip down
+
+
+def test_curve_round_trips_through_its_file(tmp_path):
+    path = tmp_path / "sag.json"
+    path.write_text(json.dumps({"reach": [0.1, 0.2], "droop": [0.0, 0.006]}))
+    assert sag.SagCurve.load(path)(0.15) == pytest.approx(0.003)
+    assert sag.SagCurve.load(tmp_path / "missing.json") is None
+
+
+# ---- probe, end to end on the fake -------------------------------------------------------
+
+def test_probe_recovers_the_fake_arms_droop(kin):
+    desk = -0.031
+    arm = sag.SaggyArm(kin, true_droop, desk_z=desk, visible=0.6, encoder_noise_deg=0.03)
+    xs = sag.default_reaches()
+    descents = sag.run_probe(arm, kin, xs, realtime=False)
+    assert len(descents) == len(xs) and all(d.knee.found for d in descents)
+    fit = sag.fit_probe(descents)
+    want = np.array([true_droop(r) for r in fit.reach])
+    # Droop is reported relative to the closest reach.
+    np.testing.assert_allclose(fit.droop, want - want[0], atol=5e-4)
+    np.testing.assert_allclose(fit.visible, 0.6 * (want - want[0]), atol=5e-4)
+    np.testing.assert_allclose(fit.invisible, 0.4 * (want - want[0]), atol=5e-4)
+    # The arm never pressed far into the desk.
+    assert all(d.z_cmd[-1] > d.knee.z_cmd - 0.012 for d in descents)
+
+
+def test_probe_gives_up_at_the_floor_when_there_is_no_desk(kin):
+    arm = sag.SaggyArm(kin, true_droop, desk_z=-1.0)
+    d = sag.run_probe(arm, kin, [0.2], realtime=False, z_start=0.0, floor=-0.02)[0]
+    assert not d.knee.found and d.stop == "floor"
+    assert min(d.z_cmd) >= -0.02 - 1e-9
+
+
+def test_probe_stops_when_aborted(kin):
+    arm = sag.SaggyArm(kin, true_droop, desk_z=-0.031)
+    calls = {"n": 0}
+
+    def abort():
+        calls["n"] += 1
+        return calls["n"] > 40
+
+    descents = sag.run_probe(arm, kin, sag.default_reaches(), realtime=False, abort=abort)
+    assert len(descents) < len(sag.default_reaches())
