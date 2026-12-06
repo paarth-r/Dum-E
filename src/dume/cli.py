@@ -771,6 +771,46 @@ def cmd_sag_probe(args) -> int:
     return 1 if aborted else 0
 
 
+def cmd_camera(args) -> int:
+    """Check the camera: open it, report size and frame rate, save one frame.
+
+    With ``--joints`` the arm is connected too (it holds its pose while connected) and the
+    frame is saved with the joints read at the same moment, as ``<name>.jpg`` + ``<name>.json``.
+    """
+    from dume import camera
+
+    out = Path(args.save or Path.home() / ".dume" / "camera" / time.strftime("frame-%Y%m%d-%H%M%S"))
+    try:
+        with camera.Camera(args.device, exposure=args.exposure) as cam:
+            frame = cam.settle()
+            h, w = frame.image.shape[:2]
+            print(f"Camera {cam.device}: {w}x{h}, exposure "
+                  f"{'auto' if args.exposure is None else args.exposure}, brightness {frame.image.mean():.0f}/255")
+            if not args.no_fps:
+                print(f"Frame rate: {cam.measure_fps():.0f} fps")
+            if args.joints:
+                from dume.arm import SO101Arm, load_joint_trim
+
+                cfg = ControllerConfig()
+                arm = SO101Arm(cfg.port, cfg.robot_id, joint_trim=load_joint_trim(cfg.joint_trim_file))
+                arm.connect()
+                try:
+                    s = camera.snap(cam, arm)
+                finally:
+                    arm.disconnect()
+                print("Joints (deg):", np.round(s.joints, 1).tolist())
+            else:
+                s = camera.Snap(cam.read(), np.full(6, np.nan), time.monotonic())
+            jpg = camera.save_snap(out, s)
+            if not args.joints:
+                jpg.with_suffix(".json").unlink()
+            print(f"Saved {jpg}")
+    except RuntimeError as exc:
+        print(f"Camera error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="dume", description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="command")  # none -> the interactive shell
@@ -871,6 +911,13 @@ def build_parser() -> argparse.ArgumentParser:
     psg.add_argument("--descent-speed", type=float, default=4.0,
                      help="--manual only: how fast the tip glides down, mm/s (default: 4)")
 
+    pcam = sub.add_parser("camera", help="check the camera: size, frame rate, save a frame")
+    pcam.add_argument("--device", help="device path (default: the first /dev/v4l/by-id camera)")
+    pcam.add_argument("--exposure", type=float, default=None, help="manual exposure value (default: auto)")
+    pcam.add_argument("--save", help="output path without extension (default: ~/.dume/camera/frame-<time>)")
+    pcam.add_argument("--joints", action="store_true", help="also connect the arm and save its joints with the frame")
+    pcam.add_argument("--no-fps", action="store_true", help="skip the 2 s frame-rate measurement")
+
     sub.add_parser("shell", help="load once, then run commands at a dume> prompt (also: bare `dume`)")
 
     psim = sub.add_parser("sim", help="interactive PyBullet sim, Xbox-driven")
@@ -900,6 +947,7 @@ Commands (same flags as on the command line; `<command> -h` for details):
   calibrate                                          SO-101 calibration
   feel | goto X Y Z R P Y | find-port | axes
   gravity-sweep | sag-probe                          calibration runs
+  camera [--joints] [--exposure N]                    check the camera, save a frame
   help, exit (or Ctrl-D)"""
 
 
@@ -968,6 +1016,7 @@ _COMMANDS = {
     "feel": cmd_feel,
     "gravity-sweep": cmd_gravity_sweep,
     "sag-probe": cmd_sag_probe,
+    "camera": cmd_camera,
     "shell": cmd_shell,
 }
 

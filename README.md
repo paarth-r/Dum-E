@@ -237,6 +237,24 @@ correction is capped at 20 mm and never lowers a target. Stick teleop, macros an
 moves are not corrected. To turn it off, set `sag_compensation=False` in `ControllerConfig`,
 run with `DUME_SAG_FILE=` (empty), or delete the file.
 
+## Camera (`dume camera`)
+
+A UVC colour camera (Arducam, fixed focus) on a mount pegged into the base. `docker/dume` passes
+every `/dev/video*` into the container (`DUME_NO_CAMERA=1` skips it).
+
+```bash
+dume camera                       # open it, print size / brightness / frame rate, save one frame
+dume camera --exposure 150        # manual exposure (auto is the default)
+dume camera --joints              # also read the arm: saves <name>.jpg + <name>.json (joints, timestamps)
+```
+
+Frames are 1280x800 BGR over MJPG: about 60 fps on the Jetson itself, about 30 decoded inside
+the container. Uncompressed (YUYV) is capped at 10 fps by the camera. Frames land in
+`~/.dume/camera/`. `dume.camera.Camera` is the capture wrapper (each frame carries a
+`time.monotonic()` stamp) and `dume.camera.snap(camera, arm)` returns a frame with the joints
+read right after it, the pair camera-to-arm calibration is built from. Not done yet: lens
+intrinsics and the camera's pose in the arm's frame.
+
 ## Simulation (`dume sim`)
 
 A PyBullet harness that runs the exact control stack over a kinematic arm — no hardware needed.
@@ -290,7 +308,7 @@ wrist_roll, gripper`. The first five are degrees; the gripper is normalised 0-10
 | Force sensing (`dume feel`) | built; 50 Hz confirmed on hardware; `dume gravity-sweep` calibration verified in sim, first hardware run pending |
 | Sag compensation (`dume sag-probe`) | built; probe runs on the arm, but the 2026-12-06 runs crossed a mousepad edge and measured its 1.5 mm step, not droop, so no curve is active. Either side of the edge the landing height is flat to about 1 mm. The probe needs a flat surface and cannot see a droop that is the same at every reach |
 | Grasp sensing, collision detection, compliance, zero-g | designed, not built ([design](docs/superpowers/specs/2026-09-08-force-sensing-design.md)) |
-| Perception | next up: a fixed camera over the desk with the robot localised in the camera frame. The earlier end-effector camera stack was removed on 2026-09-14 |
+| Perception | camera brought up on the Jetson 2026-12-06 (`dume camera`); next: lens intrinsics, then the camera's pose in the arm's frame. The earlier end-effector camera stack was removed on 2026-09-14 |
 | Imitation learning | recording format and policy interface exist; diffusion-policy training is a stub |
 
 Design notes for each feature live in `docs/superpowers/specs/`.
