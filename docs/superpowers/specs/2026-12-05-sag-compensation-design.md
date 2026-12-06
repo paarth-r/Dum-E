@@ -97,8 +97,10 @@ probe must recover that function to within 0.5 mm, and a corrected `goto` must l
 
 1. Pure module (`sag.py`): pose solver, knee fit, curve. Tests.
 2. Probe runner and `dume sag-probe --sim`. Tests, README.
-3. Real arm probe: look at the numbers. Blocked today: the arm is uncalibrated since the
-   2026-12-01 elbow swap (servo homing offsets read 0).
+3. Real arm probe: look at the numbers. Done 2026-12-06 after recalibration, two runs: 1 to
+   2 mm of droop from 8 to 22 cm reach, nearly all encoder-visible, runs within about 1 mm.
+   Unseen flex is below the noise (under 1 mm). The arm did sit 4 mm low at hover before one
+   descent (stiction after a sideways move), which is the larger error and is not corrected.
 4. Correction in the controller. Tests, README.
 
 ## Left to the builder

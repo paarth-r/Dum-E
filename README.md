@@ -280,7 +280,7 @@ wrist_roll, gripper`. The first five are degrees; the gripper is normalised 0-10
 | Teleop, goto, named poses, macros | live on hardware |
 | Physics sim with grasping | live |
 | Force sensing (`dume feel`) | built; 50 Hz confirmed on hardware; `dume gravity-sweep` calibration verified in sim, first hardware run pending |
-| Sag compensation (`dume sag-probe`) | built; probe and correction verified against a fake sagging arm; first hardware run pending (arm needs recalibrating after the 2026-12-01 elbow swap) |
+| Sag compensation (`dume sag-probe`) | built and run on the arm (2026-12-06, two runs): empty gripper coming down from above droops only 1 to 2 mm between 8 and 22 cm reach, nearly all of it visible to the encoders; runs agree to about 1 mm; curve active in `~/.dume/sag.json` |
 | Grasp sensing, collision detection, compliance, zero-g | designed, not built ([design](docs/superpowers/specs/2026-09-08-force-sensing-design.md)) |
 | Perception | next up: a fixed camera over the desk with the robot localised in the camera frame. The earlier end-effector camera stack was removed on 2026-09-14 |
 | Imitation learning | recording format and policy interface exist; diffusion-policy training is a stub |
