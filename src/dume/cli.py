@@ -676,10 +676,17 @@ def cmd_sag_probe(args) -> int:
                 return 1
             unstowed = True
             q = io.read_joints()
-        if not gs.segment_ok(kin, q, gs.READY):
+        # Folded on its stops in front of the base (where it lies with torque off, e.g. after
+        # `dume calibrate`): the workspace check rejects that pose, but rising straight to READY
+        # from it only unfolds the arm forward and up.
+        resting = sag.is_resting(q)
+        if not resting and not gs.segment_ok(kin, q, gs.READY):
             print(f"No safe straight path from the current pose {np.round(q, 1)} to READY "
                   f"{np.round(gs.READY, 1)}. Move the arm near READY (or stow it) first.", file=sys.stderr)
             return 2
+        rest_pose = sag.rest_return_pose(q) if resting else None
+        if resting:
+            print("Arm is folded at rest in front of the base; it will rise to READY and fold back after.")
         print(f"{len(xs)} touches, tip {xs[0] * 100:.0f} to {xs[-1] * 100:.0f} cm in front of the base, "
               f"about {len(xs) * 25} s. Pan stays at 0.")
         print("The tip presses the desk lightly each time. Ctrl-C stops in place (the arm holds).")
@@ -733,6 +740,9 @@ def cmd_sag_probe(args) -> int:
                 arm.controller._sync_to_joints(io.read_joints())
                 print("Stowing (macro 'stow')...")
                 play_macro(arm, stow)
+        elif rest_pose is not None and not aborted:
+            print("Folding back to rest...")
+            gs.move_slow(io, io.read_joints(), rest_pose, speed_dps=args.speed, dt=cfg.dt, realtime=realtime)
     return 1 if aborted else 0
 
 

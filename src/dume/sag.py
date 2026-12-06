@@ -37,6 +37,20 @@ DEFAULT_SAG_FILE = Path.home() / ".dume" / "sag.json"
 LOAD_JOINTS = (1, 2, 3)  # shoulder_lift, elbow_flex, wrist_flex
 
 
+def is_resting(q) -> bool:
+    """True if the arm is folded on its stops in front of the base (torque-off rest pose)."""
+    q = np.asarray(q, dtype=float)
+    return bool(abs(q[0]) <= 15.0 and q[1] <= -80.0 and q[2] >= 80.0)
+
+
+def rest_return_pose(q, back_off: float = 4.0) -> np.ndarray:
+    """The measured rest pose, backed off its stops so folding back never pushes into them."""
+    out = np.asarray(q, dtype=float).copy()
+    out[1] += back_off
+    out[2] -= back_off
+    return out
+
+
 def default_reaches() -> list[float]:
     """Tip x positions (m, base frame, pan 0) the probe visits, closest first."""
     return [round(float(x), 3) for x in np.linspace(0.12, 0.26, 8)]

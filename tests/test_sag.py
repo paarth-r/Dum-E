@@ -47,6 +47,15 @@ def test_reach_is_the_distance_from_the_pan_axis(kin):
     assert 0.1 < r0 < 0.2
 
 
+def test_rest_pose_is_recognised_and_backed_off_its_stops():
+    rest = np.array([-3.7, -105.5, 97.5, 74.6, -0.7, 4.0])
+    assert sag.is_resting(rest)
+    assert not sag.is_resting(np.array([0.0, -18.0, 43.0, 63.0, 0.0, 4.0]))  # READY
+    assert not sag.is_resting(np.array([-90.0, -105.0, 97.0, 70.0, 0.0, 4.0]))  # stowed side
+    back = sag.rest_return_pose(rest)
+    assert back[1] == pytest.approx(-101.5) and back[2] == pytest.approx(93.5)
+
+
 # ---- knee fit ----------------------------------------------------------------------------
 
 def test_find_knee_recovers_the_contact_height_between_steps():

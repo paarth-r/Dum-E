@@ -219,7 +219,9 @@ one, is saved aside and does not replace it).
 The curve is relative to the closest reach, it is for an empty gripper pointing down, and it
 is only right for moves that come down onto their target (the servos stop short by different
 amounts depending on which side they arrive from). From stowed the command plays `unstow`
-first and `stow` after; Ctrl-C stops in place with the arm holding.
+first and `stow` after. From folded at rest in front of the base (where it lies with torque off,
+for example straight after `dume calibrate`) it rises to READY and folds back after. Ctrl-C stops
+in place with the arm holding.
 
 Once `~/.dume/sag.json` exists, pose moves (`dume goto`, `DumeArm.goto` / `follow_path`) aim
 above the asked height by the droop at that reach, so the tip lands where it was asked to. The
