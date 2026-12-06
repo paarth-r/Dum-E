@@ -56,6 +56,15 @@ if [ -n "$ARM" ]; then
     args+=(--device "$(readlink -f "$ARM"):/dev/ttyACM0" --group-add "$(stat -c %g "$(readlink -f "$ARM")")")
 fi
 
+# Cameras: every V4L2 node, kept at its own /dev/videoN path, plus the stable by-id names.
+# Major 81 is allowed as a class so a camera replugged after start still works.
+if ls /dev/video* >/dev/null 2>&1 && [ -z "${DUME_NO_CAMERA:-}" ]; then
+    for v in /dev/video*; do args+=(--device "$v"); done
+    args+=(--device-cgroup-rule 'c 81:* rmw')
+    [ -d /dev/v4l ] && args+=(-v /dev/v4l:/dev/v4l:ro)
+    getent group video >/dev/null && args+=(--group-add "$(getent group video | cut -d: -f3)")
+fi
+
 # Gamepads: share /dev/input and allow input-class devices (major 13) so a pad plugged in
 # after start still works.
 if [ -d /dev/input ]; then
