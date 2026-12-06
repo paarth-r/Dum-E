@@ -133,16 +133,30 @@ class Knee:
     z_cmd: float = float("nan")        # commanded tip height at contact
     z_meas: float = float("nan")       # FK-of-measured-joints tip height at contact
     slope_above: float = float("nan")  # d z_meas / d z_cmd in free air (about 1)
-    slope_below: float = float("nan")  # the same once on the desk (about 0)
+    slope_below: float = float("nan")  # the same once on the desk (0 to 0.5)
     rms: float = float("nan")          # fit residual, m
 
 
-def find_knee(z_cmd, z_meas, *, min_side: int = 3, min_drop: float = 0.5) -> Knee:
+def tracking_start(z_meas, moved: float = 0.003) -> int:
+    """Index of the first sample where the arm is really following the descent.
+
+    The real arm arrives at the top of a descent sitting a few millimetres low and stays put
+    (stiction) until the commanded height catches up with it. Those samples say nothing about
+    free-air tracking, so the descent only counts from where the measured height has fallen
+    ``moved`` below where it started. Returns ``len(z_meas)`` if it never has.
+    """
+    zm = np.asarray(z_meas, dtype=float)
+    hit = np.nonzero(zm[0] - zm >= moved)[0]
+    return int(hit[0]) if hit.size else int(zm.size)
+
+
+def find_knee(z_cmd, z_meas, *, min_side: int = 3, min_drop: float = 0.3) -> Knee:
     """Locate the contact on a descent: the break in measured-versus-commanded height.
 
     Fits ``z_meas = a + b*z_cmd + c*max(k - z_cmd, 0)``, continuous at the break ``k``, trying
     ``k`` on a 0.05 mm grid with at least ``min_side`` samples either side. Contact is declared
-    only if the slope falls by at least ``min_drop`` across the break.
+    only if the slope falls by at least ``min_drop`` across the break (on the real arm the
+    measured height keeps sinking at about half rate after landing, so the fall is near 0.5).
     """
     zc, zm = np.asarray(z_cmd, dtype=float), np.asarray(z_meas, dtype=float)
     if zc.size < 2 * min_side + 2:
@@ -174,6 +188,7 @@ class Descent:
     z_meas: list = field(default_factory=list)
     load: list = field(default_factory=list)   # LOAD_JOINTS, raw units, per step
     stop: str = ""                             # contact | load | floor | unreachable | aborted
+    skip: int = 0                              # leading samples ignored (arm not yet following)
     knee: Knee = field(default_factory=lambda: Knee(False))
 
 
@@ -207,7 +222,7 @@ def move_line(io, kin, q_from, x1: float, z1: float, *, speed: float, dt: float,
 
 def descend(io, kin, x: float, q_start, *, floor: float, step: float = 0.001,
             settle_s: float = 0.2, sample_s: float = 0.14, dt: float = 0.02, realtime: bool = True,
-            overtravel: float = 0.005, load_stop: float = 150.0, baseline_n: int = 5,
+            overtravel: float = 0.003, load_stop: float = 150.0, baseline_n: int = 5,
             abort=None) -> tuple[Descent, np.ndarray]:
     """Step the tip down from ``q_start`` until it has clearly landed, or ``floor`` is reached.
 
@@ -235,11 +250,13 @@ def descend(io, kin, x: float, q_start, *, floor: float, step: float = 0.001,
         if abort is not None and abort():
             d.stop = "aborted"
             break
-        if len(d.z_cmd) > baseline_n:
-            lag = np.array(d.z_cmd) - np.array(d.z_meas)
+        d.skip = tracking_start(d.z_meas)
+        if len(d.z_cmd) > d.skip + baseline_n:
+            lag = (np.array(d.z_cmd) - np.array(d.z_meas))[d.skip:]
             if abs(lag[-1] - np.median(lag[:baseline_n])) > overtravel:
                 d.stop = "contact"
                 break
+        if len(d.z_cmd) > baseline_n:
             loads = np.array(d.load)
             if np.max(np.abs(loads[-1] - np.median(loads[:baseline_n], axis=0))) > load_stop:
                 d.stop = "load"
@@ -252,12 +269,12 @@ def descend(io, kin, x: float, q_start, *, floor: float, step: float = 0.001,
             d.stop = "unreachable"
             break
         z, q = z - step, nxt
-    d.knee = find_knee(d.z_cmd, d.z_meas)
+    d.knee = find_knee(d.z_cmd[d.skip:], d.z_meas[d.skip:])
     return d, q
 
 
 def run_probe(io, kin, xs, *, start=None, z_start: float = 0.03, floor: float = -0.07,
-              margin: float = 0.012, speed: float = 0.03, joint_speed_dps: float = 25.0,
+              margin: float = 0.018, speed: float = 0.03, joint_speed_dps: float = 25.0,
               dt: float = 0.02, realtime: bool = True, abort=None, on_progress=None,
               **descend_kw) -> list[Descent]:
     """Probe the desk at each tip x in ``xs``. The arm must already be at ``start`` (READY).
@@ -287,7 +304,7 @@ def run_probe(io, kin, xs, *, start=None, z_start: float = 0.03, floor: float = 
                 break
             d, q = descend(io, kin, x, q_top, floor=floor, dt=dt, realtime=realtime, abort=abort,
                            **descend_kw)
-            early = d.knee.found and d.knee.z_cmd > d.z_cmd[0] - 0.004
+            early = d.knee.found and d.knee.z_cmd > d.z_cmd[min(d.skip, len(d.z_cmd) - 1)] - 0.004
             if d.stop == "aborted" or not (early or (d.stop in ("contact", "load") and not d.knee.found)):
                 break
             if min(top + attempt * margin, z_start) >= z_start:

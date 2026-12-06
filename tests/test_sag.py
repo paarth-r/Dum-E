@@ -74,6 +74,27 @@ def test_find_knee_reports_no_contact_on_a_straight_descent():
     assert not sag.find_knee(z_cmd, z_cmd - 0.002).found
 
 
+# First real touch (2026-12-06, tip 18 cm out): measured tip height in mm for commanded
+# heights 30, 29, ... -15 mm. The arm sat low and stuck for the first steps, tracked, then
+# landed near -10.5 mm and kept sinking at about half rate.
+REAL_Z_MEAS_MM = [25.64, 25.32, 25.1, 24.85, 24.78, 24.12, 23.75, 22.67, 21.76, 21.14, 20.39, 18.74,
+                  18.16, 16.73, 16.63, 15.2, 13.78, 13.69, 12.13, 10.75, 10.26, 9.48, 7.73, 6.67, 5.56,
+                  5.17, 4.26, 2.85, 2.1, 0.71, -0.36, -1.16, -2.15, -3.24, -3.78, -4.77, -6.24, -7.01,
+                  -8.31, -8.92, -9.93, -10.53, -11.13, -11.74, -12.11, -12.66]
+
+
+def test_real_trace_skips_the_stuck_start_and_finds_the_desk():
+    z_meas = np.array(REAL_Z_MEAS_MM) / 1000.0
+    z_cmd = np.arange(30, -16, -1) / 1000.0
+    skip = sag.tracking_start(z_meas)
+    assert 5 <= skip <= 9
+    assert not sag.find_knee(z_cmd[skip:-5], z_meas[skip:-5]).found  # free air only: no contact
+    knee = sag.find_knee(z_cmd[skip:], z_meas[skip:])
+    assert knee.found
+    assert knee.z_cmd == pytest.approx(-0.0105, abs=0.0015)
+    assert knee.slope_above == pytest.approx(1.0, abs=0.05)
+
+
 # ---- droop curve -------------------------------------------------------------------------
 
 def test_curve_interpolates_holds_the_ends_and_clamps():
