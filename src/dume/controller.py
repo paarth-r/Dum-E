@@ -26,6 +26,7 @@ from dume.input_xbox import Command
 from dume.kinematics import Kinematics
 from dume.planning import StraightLinePlanner, Trajectory
 from dume.poses import HOME_JOINTS, PoseStore
+from dume.sag import SagCurve, reach_of
 
 # Below this filtered pivot speed (m/s) with no translation input, the velocity jog holds the
 # arm joints exactly instead of running IK (see _velocity_jog).
@@ -96,6 +97,12 @@ class Controller:
         # root cause of teleop jitter). Re-synced to measured only on start / mode-switch / re-zero.
         self.q_ref: np.ndarray | None = None
         self._prev_vel = np.zeros(6)  # last commanded per-tick joint velocity (deg/tick), for jerk limit
+        # Measured tip droop versus reach (`dume sag-probe`). Pose moves aim this much higher so
+        # the tip lands where it was asked to. None = no curve on disk, or turned off.
+        self.sag_curve: SagCurve | None = (
+            SagCurve.load(c.sag_file) if c.sag_compensation and c.sag_file else None
+        )
+        self._ik_target: np.ndarray | None = None  # what pose-mode IK chased this tick
 
     # ---- lifecycle ---------------------------------------------------------
     def start(self) -> None:
@@ -138,6 +145,7 @@ class Controller:
             self._sync_to_joints(q_cur)
 
         self._handle_buttons(cmd, q_cur)
+        self._ik_target = None
 
         # Gripper, interpreted per gripper_mode (independent of the arm motion mode). Skipped
         # during a scripted joint move (home / start / goto_joints), which commands its own
@@ -175,7 +183,9 @@ class Controller:
         self.q_ref = q_send.copy()  # advance the commanded reference (open-loop, noise-free)
 
         achieved = self.kin.fk(q_send)
-        err_mm = float(np.linalg.norm(g.position_of(achieved) - g.position_of(self.target_pose)) * 1000)
+        # Tracking error is against what IK was asked for (the sag-corrected target in pose mode).
+        chased = self.target_pose if self._ik_target is None else self._ik_target
+        err_mm = float(np.linalg.norm(g.position_of(achieved) - g.position_of(chased)) * 1000)
         margins = np.minimum(
             q_send[:5] - self.joint_limits[:5, 0], self.joint_limits[:5, 1] - q_send[:5]
         )
@@ -342,8 +352,14 @@ class Controller:
         else:
             ori_w = c.ik_orientation_weight
         ref = self.q_ref  # seed + slew from the commanded reference, not noisy feedback
+        target = self.target_pose
+        if self.sag_curve is not None:
+            # Aim above the asked height by the droop measured at this reach.
+            target = target.copy()
+            target[2, 3] += self.sag_curve(reach_of(self.kin, target[:3, 3]))
+        self._ik_target = target
         q_goal = self.kin.ik(
-            ref, self.target_pose, position_weight=c.ik_position_weight, orientation_weight=ori_w
+            ref, target, position_weight=c.ik_position_weight, orientation_weight=ori_w
         )
         q_send = ref.copy().astype(float)
         # Slew-rate limit the 5 arm joints (continuity); gripper is already rate-limited.

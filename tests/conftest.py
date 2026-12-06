@@ -2,6 +2,10 @@
 Without it, skip the modules that import it at the top instead of failing collection."""
 
 import importlib.util
+import os
+
+# A sag curve measured on a real arm (~/.dume/sag.json) must never change what the tests see.
+os.environ["DUME_SAG_FILE"] = ""
 
 collect_ignore = []
 if importlib.util.find_spec("pybullet") is None:

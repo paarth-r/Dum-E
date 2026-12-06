@@ -136,3 +136,47 @@ def test_cli_sim_probe_saves_a_usable_curve_only_where_told(tmp_path, monkeypatc
     # A simulated run never becomes the real arm's calibration.
     assert cli.cmd_sag_probe(cli.build_parser().parse_args(["sag-probe", "--sim"])) == 0
     assert not active.exists()
+
+
+# ---- the correction in the controller ----------------------------------------------------
+
+def _goto_on_saggy_arm(kin, tmp_path, *, compensate: bool):
+    from dume.config import ControllerConfig
+    from dume.service import DumeArm
+
+    grid = np.linspace(0.05, 0.25, 21)
+    curve_file = tmp_path / "sag.json"
+    curve_file.write_text(json.dumps({"reach": grid.tolist(), "droop": [true_droop(r) for r in grid]}))
+    cfg = ControllerConfig(sag_file=str(curve_file), sag_compensation=compensate)
+    fake = sag.SaggyArm(kin, true_droop, desk_z=-1.0, initial_joints=sag.solve_down(kin, 0.22, 0.05))
+    goal = kin.fk(sag.solve_down(kin, 0.22, 0.0))
+    with DumeArm(config=cfg, arm=fake) as arm:
+        arm.goto(goal)
+        return fake.true_tip(), goal[:3, 3], arm.controller
+
+
+def test_goto_lands_at_the_asked_height_with_the_curve(kin, tmp_path):
+    tip, asked, ctrl = _goto_on_saggy_arm(kin, tmp_path, compensate=True)
+    assert ctrl.sag_curve is not None
+    assert tip[2] == pytest.approx(asked[2], abs=5e-4)
+    assert tip[0] == pytest.approx(asked[0], abs=5e-4)
+
+
+def test_goto_droops_without_it(kin, tmp_path):
+    tip, asked, ctrl = _goto_on_saggy_arm(kin, tmp_path, compensate=False)
+    assert ctrl.sag_curve is None
+    assert asked[2] - tip[2] > 0.003
+
+
+def test_no_curve_file_means_no_correction(kin, tmp_path):
+    from dume.config import ControllerConfig
+    from dume.controller import Controller
+
+    cfg = ControllerConfig(sag_file=str(tmp_path / "missing.json"))
+    assert Controller(cfg, sag.SaggyArm(kin, true_droop), kin).sag_curve is None
+
+
+def test_the_test_suite_never_reads_the_real_curve():
+    from dume.config import ControllerConfig
+
+    assert ControllerConfig().sag_file == ""  # conftest points DUME_SAG_FILE at nothing

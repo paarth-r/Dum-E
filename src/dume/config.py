@@ -11,6 +11,7 @@ from enum import Enum
 
 from dume.kinematics import DEFAULT_EE_FRAME, DEFAULT_URDF
 
+import os
 import sys
 
 # The same arm (serial 58FA081828) on each OS. If it isn't there, arm.resolve_serial_port globs.
@@ -151,6 +152,13 @@ class ControllerConfig:
     # gripper buzz and shook the whole arm, so we leave it (None). Speed up the gripper via its
     # velocity limit instead, not P. Gripper only if set.
     gripper_servo_p: int | None = None
+
+    # Sag compensation: pose moves (goto) raise their target by the droop measured at that reach
+    # by `dume sag-probe`. No file (or sag_compensation False) means no correction. The
+    # DUME_SAG_FILE environment variable overrides the path; empty turns it off.
+    sag_file: str = field(default_factory=lambda: os.environ.get(
+        "DUME_SAG_FILE", os.path.join(os.path.expanduser("~"), ".dume", "sag.json")))
+    sag_compensation: bool = True
 
     # Planner (goto / pose moves)
     plan_max_linear_vel: float = 0.15  # m/s

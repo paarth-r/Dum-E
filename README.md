@@ -219,6 +219,12 @@ is only right for moves that come down onto their target (the servos stop short 
 amounts depending on which side they arrive from). From stowed the command plays `unstow`
 first and `stow` after; Ctrl-C stops in place with the arm holding.
 
+Once `~/.dume/sag.json` exists, pose moves (`dume goto`, `DumeArm.goto` / `follow_path`) aim
+above the asked height by the droop at that reach, so the tip lands where it was asked to. The
+correction is capped at 20 mm and never lowers a target. Stick teleop, macros and joint-space
+moves are not corrected. To turn it off, set `sag_compensation=False` in `ControllerConfig`,
+run with `DUME_SAG_FILE=` (empty), or delete the file.
+
 ## Simulation (`dume sim`)
 
 A PyBullet harness that runs the exact control stack over a kinematic arm — no hardware needed.
@@ -255,7 +261,7 @@ input_xbox / input_keyboard  -->  Command  -->  controller  -->  arm (ArmIO)
 | `macros.py`, `poses.py` | hand-guided recordings and named joint setpoints, persisted under `~/.dume/` |
 | `input_xbox.py`, `input_keyboard.py`, `input_terminal.py` | pad, sim keyboard and SSH-terminal keyboard into a shared `Command` |
 | `input_remote.py` | Xbox pad streamed over UDP from another machine (`pad-send` / `run --remote-pad`) |
-| `config.py` | every tunable: feel, limits, gripper, the Xbox map |
+| `config.py` | every tunable: feel, limits, gripper, sag compensation, the Xbox map |
 | `dataset.py`, `policy.py` | episode recording and the policy interface for imitation learning |
 | `geometry.py` | pure 4x4 pose math |
 | `cli.py` | the `dume` command |
@@ -270,6 +276,7 @@ wrist_roll, gripper`. The first five are degrees; the gripper is normalised 0-10
 | Teleop, goto, named poses, macros | live on hardware |
 | Physics sim with grasping | live |
 | Force sensing (`dume feel`) | built; 50 Hz confirmed on hardware; `dume gravity-sweep` calibration verified in sim, first hardware run pending |
+| Sag compensation (`dume sag-probe`) | built; probe and correction verified against a fake sagging arm; first hardware run pending (arm needs recalibrating after the 2026-12-01 elbow swap) |
 | Grasp sensing, collision detection, compliance, zero-g | designed, not built ([design](docs/superpowers/specs/2026-09-08-force-sensing-design.md)) |
 | Perception | next up: a fixed camera over the desk with the robot localised in the camera frame. The earlier end-effector camera stack was removed on 2026-09-14 |
 | Imitation learning | recording format and policy interface exist; diffusion-policy training is a stub |
