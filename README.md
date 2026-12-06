@@ -206,7 +206,7 @@ measures the total by touching the desk, with no gravity model involved:
 ```bash
 .venv/bin/dume sag-probe --sim               # fake arm with a known droop; prints truth to compare
 .venv/bin/dume sag-probe                     # real arm: about 3 min, prompts before moving
-.venv/bin/dume sag-probe --manual            # slower; you press c at each touch, shown beside the fit
+.venv/bin/dume sag-probe --manual            # tip glides down at 4 mm/s; press c at each touch
 ```
 
 With the gripper pointing straight down and pan at 0, it lowers the tip 1 mm at a time at eight

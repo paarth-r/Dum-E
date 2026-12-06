@@ -705,8 +705,9 @@ def cmd_sag_probe(args) -> int:
 
         extra = {}
         if args.manual:
-            print("Manual contact: press c the moment the tip touches. Each step takes about 0.7 s.")
-            extra = dict(settle_s=0.55)
+            print(f"Manual contact: press c the moment the tip touches. The tip glides down at "
+                  f"{args.descent_speed:g} mm/s.")
+            extra = dict(glide=args.descent_speed / 1000.0)
         try:
             with RawKeys() as keys:
                 if args.manual:
@@ -858,6 +859,8 @@ def build_parser() -> argparse.ArgumentParser:
     psg.add_argument("--yes", action="store_true", help="skip the clear-the-desk prompt")
     psg.add_argument("--manual", action="store_true",
                      help="you press c when the tip touches; printed beside the automatic contact fit")
+    psg.add_argument("--descent-speed", type=float, default=4.0,
+                     help="--manual only: how fast the tip glides down, mm/s (default: 4)")
 
     sub.add_parser("shell", help="load once, then run commands at a dume> prompt (also: bare `dume`)")
 

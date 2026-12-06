@@ -164,6 +164,15 @@ def test_a_person_can_flag_contact_and_the_descent_stops_soon_after(kin):
     assert d.z_mark_meas < d.z_mark  # the fake arm droops, so it reads lower than commanded
 
 
+def test_gliding_descent_still_finds_the_desk(kin):
+    arm = sag.SaggyArm(kin, true_droop, desk_z=-0.031, encoder_noise_deg=0.03)
+    d = sag.run_probe(arm, kin, [0.2], realtime=False, glide=0.004)[0]
+    step = sag.run_probe(sag.SaggyArm(kin, true_droop, desk_z=-0.031), kin, [0.2], realtime=False)[0]
+    assert d.knee.found and d.stop == "contact"
+    assert d.knee.z_cmd == pytest.approx(step.knee.z_cmd, abs=5e-4)
+    assert d.z_cmd[-1] > d.knee.z_cmd - 0.012
+
+
 # ---- CLI ---------------------------------------------------------------------------------
 
 def test_cli_sim_probe_saves_a_usable_curve_only_where_told(tmp_path, monkeypatch, capsys):

@@ -225,7 +225,7 @@ def move_line(io, kin, q_from, x1: float, z1: float, *, speed: float, dt: float,
 def descend(io, kin, x: float, q_start, *, floor: float, step: float = 0.001,
             settle_s: float = 0.2, sample_s: float = 0.14, dt: float = 0.02, realtime: bool = True,
             overtravel: float = 0.003, load_stop: float = 150.0, baseline_n: int = 5,
-            abort=None, mark=None) -> tuple[Descent, np.ndarray]:
+            abort=None, mark=None, glide: float | None = None) -> tuple[Descent, np.ndarray]:
     """Step the tip down from ``q_start`` until it has clearly landed, or ``floor`` is reached.
 
     Each step settles, then averages the measured joints and loads. The descent stops once the
@@ -236,24 +236,30 @@ def descend(io, kin, x: float, q_start, *, floor: float, step: float = 0.001,
     ``mark()`` is polled every tick; the first time it returns True (a person watching saw
     the tip touch) the commanded and measured heights are recorded, and the descent stops
     ``overtravel`` below that at the latest.
+
+    ``glide`` (m/s) replaces the step-and-settle with one continuous descent at that speed,
+    sampled every tick: smoother and quicker to watch, at the cost of a small moving lag.
     """
     d = Descent(x=float(x), reach=reach_of(kin, [x, 0.0, 0.0]))
     q = np.asarray(q_start, dtype=float)
     z = float(kin.fk(q)[2, 3])
     lj = list(LOAD_JOINTS)
+    if glide:
+        step = glide * dt
+        baseline_n = max(baseline_n, int(round(0.002 / step)))
     while True:
         def marked() -> None:
             if mark is not None and d.z_mark is None and mark():
                 d.z_mark = z
                 d.z_mark_meas = float(kin.fk(io.read_joints())[2, 3])
 
-        for _ in range(max(1, int(round(settle_s / dt)))):
+        for _ in range(0 if glide else max(1, int(round(settle_s / dt)))):
             io.write_joints(q)
             if realtime:
                 time.sleep(dt)
             marked()
         qs, ls = [], []
-        for _ in range(max(1, int(round(sample_s / dt)))):
+        for _ in range(1 if glide else max(1, int(round(sample_s / dt)))):
             io.write_joints(q)
             qs.append(io.read_joints())
             ls.append(io.read_loads())
