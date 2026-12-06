@@ -779,6 +779,10 @@ def cmd_camera(args) -> int:
     """
     from dume import camera
 
+    if args.action == "board":
+        return _camera_board(args)
+    if args.action == "calibrate":
+        return _camera_calibrate(args)
     out = Path(args.save or Path.home() / ".dume" / "camera" / time.strftime("frame-%Y%m%d-%H%M%S"))
     try:
         with camera.Camera(args.device, exposure=args.exposure) as cam:
@@ -808,6 +812,77 @@ def cmd_camera(args) -> int:
     except RuntimeError as exc:
         print(f"Camera error: {exc}", file=sys.stderr)
         return 2
+    return 0
+
+
+def _camera_board(args) -> int:
+    from dume import intrinsics
+
+    out = intrinsics.write_board_pdf(args.save or Path.home() / ".dume" / "camera" / "charuco-board.pdf")
+    print(f"Saved {out}")
+    print("Print it at 100% (no fit-to-page), tape it flat to something stiff, then measure one "
+          "square with a ruler and pass that to `dume camera calibrate --square-mm`.")
+    return 0
+
+
+def _camera_calibrate(args) -> int:
+    """Collect views of the printed board and solve the lens. Runs without a display: move the
+    board around and a view is taken whenever it is seen somewhere new. Ctrl-C solves early."""
+    import cv2
+
+    from dume import camera, intrinsics
+
+    exposure = 150.0 if args.exposure is None else args.exposure
+    folder = Path(args.save or Path.home() / ".dume" / "camera" / time.strftime("intrinsics-%Y%m%d-%H%M%S"))
+    folder.mkdir(parents=True, exist_ok=True)
+    sx, sy = (int(n) for n in args.squares.lower().split("x"))
+    board = intrinsics.make_board(args.square_mm, squares=(sx, sy), marker_mm=args.marker_mm,
+                                  dictionary=args.dict, legacy=args.legacy)
+    views, size = [], None
+    print(f"Hold the board 10 to 35 cm from the camera. Tilt it, and take it into every corner of the "
+          f"picture. Collecting {args.views} views (Ctrl-C to solve with what there is).")
+    try:
+        with camera.Camera(args.device, exposure=exposure) as cam:
+            cam.settle()
+            deadline, last_note = time.monotonic() + args.timeout, 0.0
+            while len(views) < args.views and time.monotonic() < deadline:
+                frame = cam.read(fresh=True)
+                size = (frame.image.shape[1], frame.image.shape[0])
+                v = intrinsics.detect(frame.image, board)
+                if v is not None and intrinsics.moved_enough(v, views):
+                    views.append(v)
+                    cv2.imwrite(str(folder / f"view-{len(views):02d}.jpg"), frame.image)
+                    cells = intrinsics.coverage(views, size)
+                    grid = " / ".join(" ".join("#" if c else "." for c in row) for row in cells)
+                    print(f"  view {len(views):2d}/{args.views}: {len(v.ids):2d} corners   picture covered: {grid}")
+                elif v is None and time.monotonic() - last_note > 5.0:
+                    last_note = time.monotonic()
+                    print("  (board not seen)")
+    except KeyboardInterrupt:
+        print("\nStopping early.")
+    except RuntimeError as exc:
+        print(f"Camera error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        r = intrinsics.solve(views, size, args.square_mm, board=board)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    r.meta = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "exposure": exposure, "images": str(folder),
+              "board": {"squares": [sx, sy], "dict": args.dict, "marker_mm": args.marker_mm, "legacy": args.legacy}}
+    K = np.array(r.camera_matrix)
+    print(f"\nSolved from {r.views} views ({r.model} model): error {r.rms_px:.2f} px RMS, "
+          f"worst view {max(r.per_view_px):.2f} px")
+    print(f"Field of view {r.fov_h_deg:.1f} x {r.fov_v_deg:.1f} deg; focal {K[0, 0]:.0f} / {K[1, 1]:.0f} px; "
+          f"centre ({K[0, 2]:.0f}, {K[1, 2]:.0f})")
+    empty = int((intrinsics.coverage(views, size) == 0).sum())
+    if empty:
+        print(f"{empty} of 12 picture regions had no corners; the fit is weaker there.")
+    out = Path(args.out) if args.out else intrinsics.DEFAULT_FILE
+    if r.rms_px > 1.0 and not args.out:
+        out = folder / "intrinsics-rejected.json"
+        print("Error is over 1 px, so this was not made the active calibration.")
+    print(f"Saved {r.save(out)}")
     return 0
 
 
@@ -911,7 +986,18 @@ def build_parser() -> argparse.ArgumentParser:
     psg.add_argument("--descent-speed", type=float, default=4.0,
                      help="--manual only: how fast the tip glides down, mm/s (default: 4)")
 
-    pcam = sub.add_parser("camera", help="check the camera: size, frame rate, save a frame")
+    pcam = sub.add_parser("camera", help="check the camera, or calibrate its lens (board, calibrate)")
+    pcam.add_argument("action", nargs="?", default="check", choices=["check", "board", "calibrate"],
+                      help="check (default): save a frame; board: write the printable target; "
+                           "calibrate: solve the lens from views of it")
+    pcam.add_argument("--square-mm", type=float, default=30.0, help="calibrate: measured size of one printed square")
+    pcam.add_argument("--squares", default="7x5", metavar="XxY", help="calibrate: board squares across x down")
+    pcam.add_argument("--marker-mm", type=float, default=None, help="calibrate: marker size (default: 22/30 of the square)")
+    pcam.add_argument("--dict", default="4X4_50", help="calibrate: ArUco dictionary, e.g. 4X4_50, 5X5_100, 6X6_250")
+    pcam.add_argument("--legacy", action="store_true", help="calibrate: board made with OpenCV older than 4.6")
+    pcam.add_argument("--views", type=int, default=25, help="calibrate: how many views to collect")
+    pcam.add_argument("--timeout", type=float, default=300.0, help="calibrate: give up collecting after this many s")
+    pcam.add_argument("--out", help="calibrate: result path (default: ~/.dume/camera_intrinsics.json)")
     pcam.add_argument("--device", help="device path (default: the first /dev/v4l/by-id camera)")
     pcam.add_argument("--exposure", type=float, default=None, help="manual exposure value (default: auto)")
     pcam.add_argument("--save", help="output path without extension (default: ~/.dume/camera/frame-<time>)")
@@ -948,6 +1034,7 @@ Commands (same flags as on the command line; `<command> -h` for details):
   feel | goto X Y Z R P Y | find-port | axes
   gravity-sweep | sag-probe                          calibration runs
   camera [--joints] [--exposure N]                    check the camera, save a frame
+  camera board | camera calibrate --square-mm N       print the target, solve the lens
   help, exit (or Ctrl-D)"""
 
 

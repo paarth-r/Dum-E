@@ -252,8 +252,23 @@ Frames are 1280x800 BGR over MJPG: about 60 fps on the Jetson itself, about 30 d
 the container. Uncompressed (YUYV) is capped at 10 fps by the camera. Frames land in
 `~/.dume/camera/`. `dume.camera.Camera` is the capture wrapper (each frame carries a
 `time.monotonic()` stamp) and `dume.camera.snap(camera, arm)` returns a frame with the joints
-read right after it, the pair camera-to-arm calibration is built from. Not done yet: lens
-intrinsics and the camera's pose in the arm's frame.
+read right after it, the pair camera-to-arm calibration is built from.
+
+Lens calibration uses a ChArUco board (DICT_4X4_50, 7 x 5 squares of 30 mm, one Letter sheet):
+
+```bash
+dume camera board                        # writes ~/.dume/camera/charuco-board.pdf; print at 100%
+dume camera calibrate --square-mm 29.8   # the square size as measured with a ruler
+```
+
+Another board works too: `--squares 11x8 --dict 5X5_100 --marker-mm 15` (and `--legacy` for boards
+made with OpenCV older than 4.6). `calibrate` needs no display: wave the board through the picture 10 to 35 cm away, tilted and
+into the corners, and it takes a view each time the board is seen somewhere new, printing
+which regions of the picture are covered. It solves the camera matrix and distortion (plain
+model, or the rational one if that fits better), reports the error and field of view, and
+saves `~/.dume/camera_intrinsics.json` (not if the error is over 1 px). The views are kept
+beside it. Loose tags for locating things in the arm's frame use ids 40-49 of the same
+dictionary. Not done yet: the camera's pose in the arm's frame.
 
 ## Simulation (`dume sim`)
 
