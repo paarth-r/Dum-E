@@ -47,6 +47,11 @@ def height_error(z_contact_cmd: float, surface: float = 0.0) -> float:
     return (BASE_BOTTOM_Z + surface) - (z_contact_cmd - JAW_PAST_TIP)
 
 
+# The "zero" pose: folded in front of the base at pan 0, just off the stops it lies on with
+# torque off. `dume run` stows here on q, so releasing torque lets the arm settle, not fall.
+REST_POSE = np.array([0.0, -99.5, 90.0, 74.0, 0.0, PROBE_GRIPPER])
+
+
 def is_resting(q) -> bool:
     """True if the arm is folded on its stops in front of the base (torque-off rest pose)."""
     q = np.asarray(q, dtype=float)

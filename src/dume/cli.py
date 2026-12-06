@@ -233,7 +233,8 @@ def cmd_run(args) -> int:
     from dume.config import GripperMode
     from dume.input_xbox import XboxController
     from dume.macros import MacroStore, RawKeys, play_macro
-    from dume.poses import DEFAULT_JOINT_STORE, JointPoseStore
+    from dume import gravity_sweep as gs
+    from dume import sag
     from dume.service import DumeArm
 
     cfg = ControllerConfig()
@@ -288,22 +289,15 @@ def cmd_run(args) -> int:
                 keys = stack.enter_context(xb if args.keyboard else RawKeys())
                 gripper_limp = False
                 abort = lambda: keys.get() == " "  # noqa: E731 — space aborts any scripted motion
-                stow = None if args.no_stow else macros.by_name(args.stow_macro)
-                unstow = None if args.no_stow else macros.by_name(args.unstow_macro)
-                parked = JointPoseStore(args.start_file or DEFAULT_JOINT_STORE)
+                keep_going = lambda: not abort()  # noqa: E731
 
-                # Startup: slew to the saved start pose (default 'stowed'), then unstow from it.
-                if not args.no_start_pose:
-                    if parked.has(args.start_pose):
-                        print(f"Moving to saved start pose '{args.start_pose}'...")
-                        arm.goto_joints(parked.get(args.start_pose))
-                        arm.controller.home_joints = parked.get(args.start_pose)  # 'home' returns here
-                        if unstow is not None:
-                            print(f"Unstowing (macro '{unstow.name}') — space aborts.")
-                            done = play_macro(arm, unstow, abort=abort)
-                            print("Unstowed — you have control." if done else "Unstow aborted — holding here.")
-                    else:
-                        print(f"No saved '{args.start_pose}' pose — starting from current position.")
+                # Startup: the arm lives folded at pan 0 ("zero"). From there it rises to READY so
+                # control starts clear of its joint stops; from anywhere else it starts in place.
+                if not args.no_stow and sag.is_resting(arm.get_joints()):
+                    print("Rising from zero — space aborts.")
+                    arm.goto_joints(gs.READY, on_tick=keep_going)
+                    arm.controller.home_joints = gs.READY.copy()  # 'home' returns here, not onto the stops
+                    print("You have control.")
 
                 def engage_gripper_if_limp():
                     nonlocal gripper_limp
@@ -324,13 +318,13 @@ def cmd_run(args) -> int:
                             print("\nGripper limp — space re-grips.")
                     elif k in ("q", "Q"):
                         engage_gripper_if_limp()
-                        if stow is not None:
-                            print(f"\nStowing (macro '{stow.name}') — space aborts and keeps control.")
-                            if not play_macro(arm, stow, abort=abort):
-                                print("Stow aborted — holding here; q to try again.")
-                                return xb.poll()
-                            if parked.has(args.stow_pose):
-                                arm.goto_joints(parked.get(args.stow_pose), on_tick=lambda: not abort())
+                        if not args.no_stow:
+                            print("\nStowing to zero — space aborts and keeps control.")
+                            for leg in (gs.READY, sag.REST_POSE):
+                                arm.goto_joints(leg, on_tick=keep_going)
+                                if np.max(np.abs(arm.get_joints()[:5] - leg[:5])) > 2.0:
+                                    print("Stow aborted — holding here; q to try again.")
+                                    return xb.poll()
                             print("Stowed.")
                         raise _QuitTeleop
                     elif k is not None and k.isdigit():
@@ -912,16 +906,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     pr = sub.add_parser("run", help="Xbox teleoperation")
     pr.add_argument("--dry-run", action="store_true", help="no motor motion (simulation)")
-    pr.add_argument("--start-pose", default="stowed",
-                    help="saved joint pose to start at; the unstow macro then plays from it (default: stowed)")
-    pr.add_argument("--stow-pose", default="stowed",
-                    help="saved joint pose q settles into after the stow macro (default: stowed)")
-    pr.add_argument("--stow-macro", default="stow", help="macro name q plays before quitting (default: stow)")
-    pr.add_argument("--unstow-macro", default="unstow", help="macro name played after the start pose (default: unstow)")
     pr.add_argument("--no-stow", action="store_true",
-                    help="skip unstow on start and stow on q (q then quits in place)")
-    pr.add_argument("--start-file", help="JSON store path (default: ~/.dume/joint_poses.json)")
-    pr.add_argument("--no-start-pose", action="store_true", help="don't move to a start pose on launch")
+                    help="don't rise from zero on start or fold back to it on q (q then quits in place)")
     pr.add_argument("--macro-file", help="macro store path (default: ~/.dume/macros.json)")
     pr.add_argument("--keyboard", action="store_true",
                     help="drive from this terminal's keyboard instead of an Xbox pad (works over SSH)")

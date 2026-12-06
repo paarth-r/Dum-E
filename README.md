@@ -60,7 +60,7 @@ lerobot ships no URDF, so the SO-ARM100 `so101_new_calib.urdf` and meshes are ve
 .venv/bin/dume calibrate            # one-time SO-101 calibration (wraps lerobot)
 .venv/bin/dume save-pose            # hand-pose the arm, hit Enter to save the start pose
 .venv/bin/dume run --dry-run        # validate IK + feel, no motion
-.venv/bin/dume run                  # live control (slews to the saved start pose first)
+.venv/bin/dume run                  # live control (rises from the folded zero pose; q folds back)
 ```
 
 ## Controls
@@ -128,11 +128,14 @@ positions to `~/.dume/joint_poses.json` (readable `{motor: value}` JSON) when yo
 .venv/bin/dume save-pose --no-relax      # keep torque on; snapshot the held pose as-is
 ```
 
-`run` moves to the `start` pose on launch. Override or skip it:
+`run` starts from "zero": the arm folded in front of the base at pan 0, where it lies with
+torque off. From there it rises to a ready pose and hands over control; from any other pose it
+starts in place. `q` folds it back to zero and quits, so releasing torque lets it settle
+instead of fall. The old stowed pose and the stow / unstow macros are no longer part of `run`
+(they still play from their digit keys).
 
 ```bash
-.venv/bin/dume run --start-pose pickup   # start at a different saved pose
-.venv/bin/dume run --no-start-pose       # start from wherever the arm already is
+.venv/bin/dume run --no-stow             # no rise on start, q quits in place
 ```
 
 `start` is just one named setpoint — you can save and recall as many as you like. See
