@@ -97,10 +97,10 @@ probe must recover that function to within 0.5 mm, and a corrected `goto` must l
 
 1. Pure module (`sag.py`): pose solver, knee fit, curve. Tests.
 2. Probe runner and `dume sag-probe --sim`. Tests, README.
-3. Real arm probe: look at the numbers. Done 2026-12-06 after recalibration, two runs: 1 to
-   2 mm of droop from 8 to 22 cm reach, nearly all encoder-visible, runs within about 1 mm.
-   Unseen flex is below the noise (under 1 mm). The arm did sit 4 mm low at hover before one
-   descent (stiction after a sideways move), which is the larger error and is not corrected.
+3. Real arm probe: look at the numbers. Run twice on 2026-12-06 after recalibration. Invalid
+   as a droop measurement: the touches crossed a mousepad edge between 14 and 16 cm reach and
+   the 1.5 mm step is the pad. Either side of it the landing height is flat to about 1 mm. The
+   curve was not kept. Known limit: a droop that is the same at every reach cancels out.
 4. Correction in the controller. Tests, README.
 
 ## Left to the builder
