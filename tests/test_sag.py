@@ -150,6 +150,20 @@ def test_probe_stops_when_aborted(kin):
     assert len(descents) < len(sag.default_reaches())
 
 
+def test_a_person_can_flag_contact_and_the_descent_stops_soon_after(kin):
+    arm = sag.SaggyArm(kin, true_droop, desk_z=-1.0)  # no desk: only the press stops it
+    ticks = {"n": 0}
+
+    def mark():
+        ticks["n"] += 1
+        return ticks["n"] == 200
+
+    d = sag.run_probe(arm, kin, [0.2], realtime=False, z_start=0.0, floor=-0.05, mark=mark)[0]
+    assert d.stop == "marked" and d.z_mark is not None
+    assert d.z_cmd[-1] == pytest.approx(d.z_mark - 0.003, abs=1e-6)
+    assert d.z_mark_meas < d.z_mark  # the fake arm droops, so it reads lower than commanded
+
+
 # ---- CLI ---------------------------------------------------------------------------------
 
 def test_cli_sim_probe_saves_a_usable_curve_only_where_told(tmp_path, monkeypatch, capsys):

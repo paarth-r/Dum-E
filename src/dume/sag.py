@@ -189,6 +189,8 @@ class Descent:
     load: list = field(default_factory=list)   # LOAD_JOINTS, raw units, per step
     stop: str = ""                             # contact | load | floor | unreachable | aborted
     skip: int = 0                              # leading samples ignored (arm not yet following)
+    z_mark: float | None = None                # commanded height when a person flagged contact
+    z_mark_meas: float | None = None           # FK-of-measured height at that moment
     knee: Knee = field(default_factory=lambda: Knee(False))
 
 
@@ -223,20 +225,33 @@ def move_line(io, kin, q_from, x1: float, z1: float, *, speed: float, dt: float,
 def descend(io, kin, x: float, q_start, *, floor: float, step: float = 0.001,
             settle_s: float = 0.2, sample_s: float = 0.14, dt: float = 0.02, realtime: bool = True,
             overtravel: float = 0.003, load_stop: float = 150.0, baseline_n: int = 5,
-            abort=None) -> tuple[Descent, np.ndarray]:
+            abort=None, mark=None) -> tuple[Descent, np.ndarray]:
     """Step the tip down from ``q_start`` until it has clearly landed, or ``floor`` is reached.
 
     Each step settles, then averages the measured joints and loads. The descent stops once the
     measured height has fallen ``overtravel`` behind where free-air tracking would put it, or a
     loaded joint's reading has moved ``load_stop`` units off its free-air level. Returns the
     trace and the last commanded joints.
+
+    ``mark()`` is polled every tick; the first time it returns True (a person watching saw
+    the tip touch) the commanded and measured heights are recorded, and the descent stops
+    ``overtravel`` below that at the latest.
     """
     d = Descent(x=float(x), reach=reach_of(kin, [x, 0.0, 0.0]))
     q = np.asarray(q_start, dtype=float)
     z = float(kin.fk(q)[2, 3])
     lj = list(LOAD_JOINTS)
     while True:
-        _hold(io, q, settle_s, dt, realtime)
+        def marked() -> None:
+            if mark is not None and d.z_mark is None and mark():
+                d.z_mark = z
+                d.z_mark_meas = float(kin.fk(io.read_joints())[2, 3])
+
+        for _ in range(max(1, int(round(settle_s / dt)))):
+            io.write_joints(q)
+            if realtime:
+                time.sleep(dt)
+            marked()
         qs, ls = [], []
         for _ in range(max(1, int(round(sample_s / dt)))):
             io.write_joints(q)
@@ -244,6 +259,7 @@ def descend(io, kin, x: float, q_start, *, floor: float, step: float = 0.001,
             ls.append(io.read_loads())
             if realtime:
                 time.sleep(dt)
+            marked()
         d.z_cmd.append(z)
         d.z_meas.append(float(kin.fk(np.mean(qs, axis=0))[2, 3]))
         d.load.append(np.mean(ls, axis=0)[lj].tolist())
@@ -261,6 +277,9 @@ def descend(io, kin, x: float, q_start, *, floor: float, step: float = 0.001,
             if np.max(np.abs(loads[-1] - np.median(loads[:baseline_n], axis=0))) > load_stop:
                 d.stop = "load"
                 break
+        if d.z_mark is not None and z <= d.z_mark - overtravel + 1e-12:
+            d.stop = "marked"
+            break
         if z - step < floor - 1e-12:
             d.stop = "floor"
             break

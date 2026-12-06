@@ -701,13 +701,23 @@ def cmd_sag_probe(args) -> int:
             print(f"  [{i}/{n}] reach {d.reach * 100:4.1f} cm  {where}")
 
         aborted = False
+        from dume.macros import RawKeys
+
+        extra = {}
+        if args.manual:
+            print("Manual contact: press c the moment the tip touches. Each step takes about 0.7 s.")
+            extra = dict(settle_s=0.55)
         try:
-            if gs.move_slow(io, q, gs.READY, speed_dps=args.speed, dt=cfg.dt, realtime=realtime):
-                finished = sag.run_probe(io, kin, xs, z_start=args.z_start, floor=args.floor, step=args.step / 1000.0,
-                                         joint_speed_dps=args.speed, dt=cfg.dt, realtime=realtime,
-                                         on_progress=progress)
-                aborted = len(finished) < len(xs)
-                gs.move_slow(io, io.read_joints(), gs.READY, speed_dps=args.speed, dt=cfg.dt, realtime=realtime)
+            with RawKeys() as keys:
+                if args.manual:
+                    extra["mark"] = lambda: keys.get() == "c"
+                if gs.move_slow(io, q, gs.READY, speed_dps=args.speed, dt=cfg.dt, realtime=realtime):
+                    finished = sag.run_probe(io, kin, xs, z_start=args.z_start, floor=args.floor,
+                                             step=args.step / 1000.0, joint_speed_dps=args.speed, dt=cfg.dt,
+                                             realtime=realtime, on_progress=progress, **extra)
+                    aborted = len(finished) < len(xs)
+                    gs.move_slow(io, io.read_joints(), gs.READY, speed_dps=args.speed, dt=cfg.dt,
+                                 realtime=realtime)
         except KeyboardInterrupt:
             aborted = True
             print("\nStopped; the arm is holding where it is.")
@@ -716,6 +726,14 @@ def cmd_sag_probe(args) -> int:
         for r, d, v, u in zip(fit.reach, fit.droop, fit.visible, fit.invisible):
             print(f"{r * 100:9.1f}{d * 1000:10.1f}{v * 1000:14.1f}{u * 1000:15.1f}")
         print("Reach is measured from the pan axis. Droop is relative to the closest reach.")
+        if args.manual:
+            print(f"\n{'reach cm':>9}{'your press mm':>15}{'measured mm':>13}{'auto fit mm':>13}{'fit - press':>13}")
+            for d in sorted(done, key=lambda d: d.reach):
+                press = f"{d.z_mark * 1000:15.1f}{d.z_mark_meas * 1000:13.1f}" if d.z_mark is not None else f"{'-':>15}{'-':>13}"
+                auto = f"{d.knee.z_cmd * 1000:13.1f}" if d.knee.found else f"{'-':>13}"
+                both = f"{(d.knee.z_cmd - d.z_mark) * 1000:13.1f}" if d.knee.found and d.z_mark is not None else ""
+                print(f"{d.reach * 100:9.1f}{press}{auto}{both}")
+            print("Heights are commanded tip heights at contact, in the arm's own frame.")
         if args.sim:
             truth = [sag.demo_droop(r) - sag.demo_droop(fit.reach[0]) for r in fit.reach]
             print("sim truth mm:", " ".join(f"{t * 1000:.1f}" for t in truth))
@@ -838,6 +856,8 @@ def build_parser() -> argparse.ArgumentParser:
     psg.add_argument("--speed", type=float, default=25.0, help="joint speed to and from READY, deg/s")
     psg.add_argument("--out", help="JSON path (default: ~/.dume/sag.json; --sim saves only if given)")
     psg.add_argument("--yes", action="store_true", help="skip the clear-the-desk prompt")
+    psg.add_argument("--manual", action="store_true",
+                     help="you press c when the tip touches; printed beside the automatic contact fit")
 
     sub.add_parser("shell", help="load once, then run commands at a dume> prompt (also: bare `dume`)")
 
