@@ -125,6 +125,42 @@ class Intrinsics:
     views: int
     meta: dict = field(default_factory=dict)
 
+    @classmethod
+    def from_values(cls, camera_matrix, distortion, image_size, *, rms_px: float = float("nan"),
+                    source: str = "") -> "Intrinsics":
+        """A calibration solved elsewhere (another tool's camera matrix and distortion). The
+        matrix must be for ``image_size`` pixels; 8 or more distortion terms means the rational
+        model, and a 4-term fisheye set is refused because nothing here undistorts with it."""
+        K = np.asarray(camera_matrix, dtype=float).reshape(3, 3)
+        dist = np.asarray(distortion, dtype=float).reshape(-1)
+        if dist.size not in (5, 8, 12, 14):
+            raise ValueError(f"Expected 5, 8, 12 or 14 distortion terms (OpenCV pinhole order), got {dist.size}.")
+        w, h = int(image_size[0]), int(image_size[1])
+        if not (0.2 * w < K[0, 2] < 0.8 * w and 0.2 * h < K[1, 2] < 0.8 * h):
+            raise ValueError(f"Principal point ({K[0, 2]:.0f}, {K[1, 2]:.0f}) is not near the middle of a "
+                             f"{w}x{h} image; was this solved at another resolution?")
+        return cls(K.tolist(), dist.tolist(), [w, h], float(rms_px), [],
+                   2 * math.degrees(math.atan(w / (2 * K[0, 0]))), 2 * math.degrees(math.atan(h / (2 * K[1, 1]))),
+                   "plain" if dist.size == 5 else "rational", float("nan"), 0, {"source": source})
+
+    @property
+    def K(self) -> np.ndarray:
+        return np.asarray(self.camera_matrix, dtype=float)
+
+    @property
+    def dist(self) -> np.ndarray:
+        return np.asarray(self.distortion, dtype=float)
+
+    def rays(self, pixels) -> np.ndarray:
+        """Unit direction in the camera's frame (x right, y down, z forward) for each pixel,
+        with the lens distortion taken out."""
+        import cv2
+
+        pts = np.asarray(pixels, dtype=np.float64).reshape(-1, 1, 2)
+        xy = cv2.undistortPoints(pts, self.K, self.dist).reshape(-1, 2)
+        d = np.column_stack([xy, np.ones(len(xy))])
+        return d / np.linalg.norm(d, axis=1, keepdims=True)
+
     def save(self, path=DEFAULT_FILE) -> Path:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)

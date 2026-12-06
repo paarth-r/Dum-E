@@ -89,3 +89,14 @@ def test_an_unlabelled_board_is_identified_and_other_layouts_solve():
     v = intrinsics.detect(page, other)
     assert v is not None and len(v.ids) == 12
     assert intrinsics.detect(page) is None  # not the default board
+
+
+def test_a_calibration_from_another_tool_is_accepted_and_checked():
+    r = intrinsics.Intrinsics.from_values(K_TRUE, [0.1, -0.2, 0, 0, 0.05], (W, H), rms_px=0.3, source="pasted")
+    assert r.model == "plain" and r.fov_h_deg == pytest.approx(70.8, abs=0.2)
+    centre = r.rays([[640.0, 400.0], [640.0 + F, 400.0]])
+    assert centre[0] == pytest.approx([0, 0, 1], abs=1e-9) and centre[1][0] > 0.6
+    with pytest.raises(ValueError):  # solved at 640x400, pasted as 1280x800
+        intrinsics.Intrinsics.from_values([[450, 0, 320], [0, 450, 200], [0, 0, 1]], [0] * 5, (W, H))
+    with pytest.raises(ValueError):  # fisheye's four terms
+        intrinsics.Intrinsics.from_values(K_TRUE, [0.1, 0.0, 0.0, 0.0], (W, H))
