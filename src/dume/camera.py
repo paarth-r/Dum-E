@@ -67,8 +67,6 @@ class Camera:
         self._cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*self.fourcc))
         self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
         self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-        # One frame queued at most, so read() returns what the camera sees now, not a backlog.
-        self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         if self.exposure is None:
             self._cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, _AE_AUTO)
         else:
@@ -80,7 +78,15 @@ class Camera:
             self._cap.release()
             self._cap = None
 
-    def read(self) -> Frame:
+    def read(self, *, fresh: bool = False) -> Frame:
+        """The next frame. ``fresh`` first drains the driver's queue (a frame that arrives in
+        under 5 ms was already waiting), so the frame returned was exposed after this call.
+        Shrinking the queue to one frame instead halves the frame rate on this camera."""
+        if fresh:
+            for _ in range(8):
+                start = time.monotonic()
+                if not self._cap.grab() or time.monotonic() - start > 0.005:
+                    break
         ok, image = self._cap.read()
         t = time.monotonic()
         if not ok or image is None:
@@ -112,7 +118,7 @@ class Snap:
 
 
 def snap(camera: Camera, io) -> Snap:
-    frame = camera.read()
+    frame = camera.read(fresh=True)
     joints = np.asarray(io.read_joints(), dtype=float)
     return Snap(frame, joints, time.monotonic())
 

@@ -27,6 +27,10 @@ class FakeCapture:
         self.left -= 1
         return True, np.full((800, 1280, 3), self.left % 255, np.uint8)
 
+    def grab(self):
+        self.left -= 1
+        return self.left > 0
+
     def release(self):
         self.released = True
 
