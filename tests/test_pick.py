@@ -50,7 +50,7 @@ def test_an_empty_shaded_mat_has_nothing_on_it(view):
     assert pick.detect(scene(view), view) == []
 
 
-@pytest.mark.parametrize("x,y,dia,height", [(0.18, 0.0, 0.03, 0.04), (0.24, -0.02, 0.04, 0.06), (0.15, 0.03, 0.025, 0.02)])
+@pytest.mark.parametrize("x,y,dia,height", [(0.18, 0.0, 0.03, 0.04), (0.24, -0.02, 0.04, 0.06), (0.17, 0.03, 0.025, 0.02)])
 def test_an_object_is_found_where_it_stands_with_about_the_right_size(view, x, y, dia, height):
     found = pick.detect(scene(view, [(x, y, dia, height, (60, 90, 220))]), view)
     assert len(found) == 1
@@ -64,7 +64,7 @@ def test_an_object_is_found_where_it_stands_with_about_the_right_size(view, x, y
 def test_objects_come_nearest_first_and_unpickable_ones_say_why(view):
     # Side by side as the camera sees them (one behind the other would merge into one blob).
     found = pick.detect(scene(view, [(0.26, -0.03, 0.03, 0.04, (220, 220, 220)),
-                                     (0.15, 0.03, 0.075, 0.03, (40, 200, 60))]), view)
+                                     (0.19, 0.05, 0.075, 0.03, (40, 200, 60))]), view)
     assert len(found) == 2 and found[0].reach < found[1].reach
     assert "too wide" in found[0].problem and not found[1].problem
 
@@ -82,10 +82,30 @@ def test_the_plan_puts_the_gripper_over_the_object_and_never_into_the_mat(view, 
     assert plan.open == 100.0
     assert T[2, 2] < -0.99  # pointing straight down
     assert plan.z_grasp - sag.JAW_PAST_TIP >= pick.MAT_Z + 0.003 - 1e-9
-    assert plan.z_hover > plan.z_grasp + 0.03
+    assert plan.z_hover > plan.z_grasp + 0.02
     d.problem = "too wide"
     with pytest.raises(ValueError):
         pick.plan_grasp(d, kin)
+
+
+def test_a_far_object_is_reached_by_leaning_the_gripper_forward(view, kin):
+    d = pick.detect(scene(view, [(0.33, 0.02, 0.03, 0.04, (60, 90, 220))]), view)[0]
+    assert not d.problem and d.reach > 0.27          # beyond what the arm reaches pointing straight down
+    plan = pick.plan_grasp(d, kin)
+    assert plan.pitch < 90
+    T = kin.fk(pick._pose(kin, plan, plan.z_grasp, plan.open))
+    axis = np.array(sag._pan_axis_xy(kin))
+    assert np.linalg.norm(T[:2, 3] - axis) == pytest.approx(d.reach - d.width / 2 - pick.BACK_OFF, abs=0.002)
+    assert T[2, 3] > pick.MAT_Z + 0.003
+
+
+def test_the_workspace_is_the_reachable_ring_cut_to_the_mat(kin):
+    ring = pick.workspace_outline(kin)
+    axis = np.array(sag._pan_axis_xy(kin))
+    r = np.linalg.norm(ring - axis, axis=1)
+    assert r.max() == pytest.approx(pick.REACH[1] + pick.BACK_OFF + 0.01, abs=1e-6) and r.min() > 0.1
+    assert ring[:, 1].min() == pytest.approx(pick.WORKSPACE["y"][0]) and ring[:, 1].max() <= pick.WORKSPACE["y"][1] + 1e-9
+    assert ring[:, 0].max() > 0.37                   # far more than the old 28.5 cm strip
 
 
 def test_the_grasp_closes_at_the_bottom_lifts_and_puts_back(view, kin):

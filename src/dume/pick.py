@@ -40,10 +40,49 @@ def look_pose(joint_trim=None) -> np.ndarray:
     if joint_trim is not None:
         q[:5] += np.asarray(joint_trim, float)[:5]
     return q
-# Where objects are looked for: on the mat, inside what the gripper reaches pointing down.
-# Further left the base hides the mat; further right is the mat's stitched edge.
-WORKSPACE = dict(x=(0.115, 0.285), y=(-0.045, 0.050))
-REACH = (0.085, 0.228)        # metres from the pan axis the tip can point straight down at
+# Where objects are looked for: the part of the mat the gripper can reach. The tip reaches
+# 8.5 to 20.5 cm from the pan axis pointing straight down (hovering lower when close in), and out to 34.5 cm by leaning the
+# gripper forward (down to 50 degrees from level), so the reachable floor is a ring segment
+# around the pan axis. It is cut off at the mat's stitched edge on the right, and on the left
+# and near the base where the desk is not clear mat.
+REACH = (0.085, 0.345)        # metres from the pan axis, for the tip
+PITCHES = (90.0, 80.0, 70.0, 60.0, 50.0)   # gripper tilts tried, steepest first (90 = straight down)
+WORKSPACE = dict(x=(0.07, 0.42), y=(-0.048, 0.16), swing_deg=80.0)
+
+
+def _clip(poly, inside, cross):
+    """One pass of Sutherland-Hodgman: keep the part of ``poly`` where ``inside(p)`` holds."""
+    out = []
+    for i, cur in enumerate(poly):
+        prev = poly[i - 1]
+        if inside(cur):
+            if not inside(prev):
+                out.append(cross(prev, cur))
+            out.append(cur)
+        elif inside(prev):
+            out.append(cross(prev, cur))
+    return out
+
+
+def workspace_outline(kin=None) -> np.ndarray:
+    """The reachable floor as a polygon of (x, y) points in the arm's frame."""
+    ax, ay = sag._pan_axis_xy(kin or _kin())
+    # The object's centre sits in front of the tip, so the ring is pushed out by the back-off.
+    r0, r1 = REACH[0] + BACK_OFF + 0.01, REACH[1] + BACK_OFF + 0.01
+    ang = np.radians(np.linspace(-WORKSPACE["swing_deg"], WORKSPACE["swing_deg"], 33))
+    ring = [(ax + r1 * math.cos(a), ay + r1 * math.sin(a)) for a in ang]
+    ring += [(ax + r0 * math.cos(a), ay + r0 * math.sin(a)) for a in ang[::-1]]
+    (x0, x1), (y0, y1) = WORKSPACE["x"], WORKSPACE["y"]
+    for axis, limit, keep_above in ((0, x0, True), (0, x1, False), (1, y0, True), (1, y1, False)):
+        def inside(p, axis=axis, limit=limit, keep_above=keep_above):
+            return p[axis] >= limit if keep_above else p[axis] <= limit
+
+        def cross(a, b, axis=axis, limit=limit):
+            t = (limit - a[axis]) / (b[axis] - a[axis])
+            return (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))
+
+        ring = _clip(ring, inside, cross)
+    return np.array(ring)
 MAX_HEIGHT = 0.08             # objects taller than this are cut off (the camera sees little higher)
 MAX_WIDTH = 0.055             # wider than this will not fit between the jaws
 # The fixed jaw sits at the tip point and the moving jaw swings open away from the base, so the
@@ -107,12 +146,11 @@ class MatView:
         it could cover (the floor swept up to ``MAX_HEIGHT``)."""
         import cv2
 
-        (x0, x1), (y0, y1) = WORKSPACE["x"], WORKSPACE["y"]
-        corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        corners = workspace_outline()
         floor_px = self.to_pixels([(x, y, self.mat_z) for x, y in corners])
         top_px = self.to_pixels([(x, y, self.mat_z + MAX_HEIGHT) for x, y in corners])
         floor = np.zeros(shape[:2], np.uint8)
-        cv2.fillConvexPoly(floor, floor_px.astype(np.int32), 255)
+        cv2.fillPoly(floor, [np.round(floor_px).astype(np.int32)], 255)
         volume = np.zeros(shape[:2], np.uint8)
         cv2.fillConvexPoly(volume, cv2.convexHull(np.vstack([floor_px, top_px]).astype(np.int32)), 255)
         return floor, volume
@@ -260,9 +298,8 @@ def annotate(image, view: MatView, detections) -> np.ndarray:
     import cv2
 
     img = image.copy()
-    (x0, x1), (y0, y1) = WORKSPACE["x"], WORKSPACE["y"]
-    ring = view.to_pixels([(x0, y0, view.mat_z), (x1, y0, view.mat_z), (x1, y1, view.mat_z), (x0, y1, view.mat_z)])
-    cv2.polylines(img, [ring.astype(np.int32)], True, (0, 255, 0), 1)
+    ring = view.to_pixels([(x, y, view.mat_z) for x, y in workspace_outline()])
+    cv2.polylines(img, [np.round(ring).astype(np.int32)], True, (0, 255, 0), 1)
     for d in detections:
         colour = (0, 0, 255) if d.problem else (0, 255, 255)
         x, y, w, h = d.box_px
@@ -295,12 +332,13 @@ class GraspPlan:
     x: float                  # tip distance in front of the base origin at pan 0, m
     z_hover: float            # tip-frame heights, m
     z_grasp: float
+    pitch: float = 90.0       # gripper tilt, deg: 90 straight down, less leans it forward to reach further
     open: float = GRIP_OPEN   # gripper, 0-100
     closed: float = 5.0
     steps: list = field(default_factory=list)
 
 
-def plan_grasp(det: Detection, kin=None, *, hover: float = 0.07, mat_z: float = MAT_Z) -> GraspPlan:
+def plan_grasp(det: Detection, kin=None, *, hover: float = 0.06, mat_z: float = MAT_Z) -> GraspPlan:
     """Gripper straight down with the fixed jaw just behind the object (base side) and the
     moving jaw open all the way in front of it, down, close onto it, lift."""
     kin = kin or _kin()
@@ -312,17 +350,22 @@ def plan_grasp(det: Detection, kin=None, *, hover: float = 0.07, mat_z: float = 
     # Hold it at half height (at most 30 mm up); the gripping pads sit about 10 mm above the
     # jaw's end, which never comes closer than 3 mm to the mat.
     jaw_end = mat_z + max(0.003, min(det.height / 2, 0.03) - 0.010)
-    z_grasp = jaw_end + sag.JAW_PAST_TIP
     tip_reach = det.reach - det.width / 2 - BACK_OFF
     x = ax + tip_reach
-    for z in (mat_z + hover, z_grasp):
-        if sag.solve_down(kin, x, z) is None:
-            raise ValueError(f"The arm cannot point straight down at {tip_reach * 100:.0f} cm reach, {z * 1000:.0f} mm up.")
-    return GraspPlan(pan, x, mat_z + hover, z_grasp)
+    # Straight down if the arm can; otherwise lean the gripper forward just enough to get there.
+    # Close to the base the arm cannot hover as high, so lower hover heights are tried too
+    # (never less than 15 mm above the object).
+    hovers = [h for h in (hover, 0.05, 0.04) if h >= det.height + 0.015] or [hover]
+    for pitch in PITCHES:
+        z_grasp = jaw_end + sag.JAW_PAST_TIP * math.sin(math.radians(pitch))
+        for h in hovers:
+            if all(sag.solve_down(kin, x, z, pitch=pitch) is not None for z in (mat_z + h, z_grasp)):
+                return GraspPlan(pan, x, mat_z + h, z_grasp, pitch=pitch)
+    raise ValueError(f"The arm cannot get its gripper to {tip_reach * 100:.0f} cm reach at any tilt.")
 
 
 def _pose(kin, plan: GraspPlan, z: float, grip: float, seed=None) -> np.ndarray:
-    q = sag.solve_down(kin, plan.x, z, seed=seed)
+    q = sag.solve_down(kin, plan.x, z, pitch=plan.pitch, seed=seed)
     q[0], q[5] = plan.pan, grip
     return q
 
@@ -411,7 +454,8 @@ def run_carry_and_drop(io, kin, plan: GraspPlan, start, drop_q, *, lower: float 
     move = dict(speed_dps=joint_speed_dps, dt=dt, realtime=realtime)
     line = dict(speed=speed, dt=dt, realtime=realtime)
     q = np.asarray(start, float)
-    top = next((z for z in (carry_z, carry_z - 0.02, carry_z - 0.04) if sag.solve_down(kin, plan.x, z) is not None),
+    top = next((z for z in (carry_z, carry_z - 0.02, carry_z - 0.04)
+                if sag.solve_down(kin, plan.x, z, pitch=plan.pitch) is not None),
                plan.z_hover)
     if top > plan.z_hover + 1e-6:
         say("raising it clear")

@@ -293,8 +293,9 @@ open all the way in front of it, closes onto it, lifts, and puts it back.
 
 Limits today: the camera pose is the mount's CAD pose (`~/.dume/camera_pose.json` overrides
 it), so expect up to a centimetre of error; dark objects on the dark mat are invisible; the
-workspace is the strip of mat the gripper reaches pointing down and the camera sees
-(x 11.5 to 28.5 cm, y -4.5 to +5 cm); objects wider than 55 mm are refused; two objects one
+workspace is the ring of mat the gripper reaches (tip 10.5 to 34.5 cm from the pan axis,
+straight down when it can, leaning forward when the object is further out), cut at the mat's
+right edge; objects wider than 55 mm are refused; two objects one
 behind the other merge into one; the jaws always open across the line from base to object.
 
 ## Clearing the mat (`dume cleanup`)
