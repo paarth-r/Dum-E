@@ -46,6 +46,11 @@ WORKSPACE = dict(x=(0.115, 0.285), y=(-0.045, 0.050))
 REACH = (0.085, 0.228)        # metres from the pan axis the tip can point straight down at
 MAX_HEIGHT = 0.08             # objects taller than this are cut off (the camera sees little higher)
 MAX_WIDTH = 0.055             # wider than this will not fit between the jaws
+# The fixed jaw sits at the tip point and the moving jaw swings open away from the base, so the
+# gap is in front of the tip. The fixed jaw is put this far behind the object's near side:
+# too far back only means the closing jaw sweeps the object in, too far forward lands on it.
+BACK_OFF = 0.012
+GRIP_OPEN = 100.0             # all the way
 DEFAULT_POSE_FILE = Path.home() / ".dume" / "camera_pose.json"
 
 
@@ -244,7 +249,7 @@ def _measure(blobs, view: MatView, floor) -> list[Detection]:
                         reach=float(math.hypot(center[0] - ax, center[1] - ay)))
         if width > MAX_WIDTH:
             det.problem = f"too wide for the jaws ({width * 1000:.0f} mm)"
-        elif not REACH[0] <= det.reach <= REACH[1]:
+        elif not REACH[0] <= det.reach - width / 2 - BACK_OFF <= REACH[1]:
             det.problem = f"out of reach ({det.reach * 100:.0f} cm from the pan axis)"
         out.append(det)
     return sorted(out, key=lambda d: d.reach)
@@ -290,13 +295,14 @@ class GraspPlan:
     x: float                  # tip distance in front of the base origin at pan 0, m
     z_hover: float            # tip-frame heights, m
     z_grasp: float
-    open: float = 95.0        # gripper, 0-100
+    open: float = GRIP_OPEN   # gripper, 0-100
     closed: float = 5.0
     steps: list = field(default_factory=list)
 
 
 def plan_grasp(det: Detection, kin=None, *, hover: float = 0.07, mat_z: float = MAT_Z) -> GraspPlan:
-    """Gripper straight down over the object's centre, jaws open, down around it, close, lift."""
+    """Gripper straight down with the fixed jaw just behind the object (base side) and the
+    moving jaw open all the way in front of it, down, close onto it, lift."""
     kin = kin or _kin()
     if det.problem:
         raise ValueError(f"Cannot pick this: {det.problem}.")
@@ -307,10 +313,11 @@ def plan_grasp(det: Detection, kin=None, *, hover: float = 0.07, mat_z: float = 
     # jaw's end, which never comes closer than 3 mm to the mat.
     jaw_end = mat_z + max(0.003, min(det.height / 2, 0.03) - 0.010)
     z_grasp = jaw_end + sag.JAW_PAST_TIP
-    x = ax + det.reach
+    tip_reach = det.reach - det.width / 2 - BACK_OFF
+    x = ax + tip_reach
     for z in (mat_z + hover, z_grasp):
         if sag.solve_down(kin, x, z) is None:
-            raise ValueError(f"The arm cannot point straight down at {det.reach * 100:.0f} cm reach, {z * 1000:.0f} mm up.")
+            raise ValueError(f"The arm cannot point straight down at {tip_reach * 100:.0f} cm reach, {z * 1000:.0f} mm up.")
     return GraspPlan(pan, x, mat_z + hover, z_grasp)
 
 

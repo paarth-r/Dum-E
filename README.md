@@ -288,7 +288,8 @@ not an object). An object's bottom centre in the picture is where it meets the m
 pixel on the mat maps to one point on the desk (the plane-to-plane homography, computed as a
 ray through the calibrated lens meeting the mat plane). Its width in the picture gives a rough
 size; the centre is taken half a width further along the line of sight. The gripper comes
-straight down around that, closes, lifts, and puts it back.
+straight down with its fixed jaw just behind the object (the base side) and the moving jaw
+open all the way in front of it, closes onto it, lifts, and puts it back.
 
 Limits today: the camera pose is the mount's CAD pose (`~/.dume/camera_pose.json` overrides
 it), so expect up to a centimetre of error; dark objects on the dark mat are invisible; the

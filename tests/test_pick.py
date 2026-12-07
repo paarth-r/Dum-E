@@ -74,7 +74,12 @@ def test_the_plan_puts_the_gripper_over_the_object_and_never_into_the_mat(view, 
     plan = pick.plan_grasp(d, kin)
     q = pick._pose(kin, plan, plan.z_grasp, plan.open)
     T = kin.fk(q)
-    np.testing.assert_allclose(T[:2, 3], d.center, atol=0.002)
+    # The tip (the fixed jaw) is on the line from the pan axis to the object, behind its near side.
+    axis = np.array(sag._pan_axis_xy(kin))
+    out = (d.center - axis) / np.linalg.norm(d.center - axis)
+    along, across = (T[:2, 3] - d.center) @ out, (T[:2, 3] - d.center) @ np.array([-out[1], out[0]])
+    assert along == pytest.approx(-(d.width / 2 + pick.BACK_OFF), abs=0.002) and abs(across) < 0.002
+    assert plan.open == 100.0
     assert T[2, 2] < -0.99  # pointing straight down
     assert plan.z_grasp - sag.JAW_PAST_TIP >= pick.MAT_Z + 0.003 - 1e-9
     assert plan.z_hover > plan.z_grasp + 0.03
