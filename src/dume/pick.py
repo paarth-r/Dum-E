@@ -27,8 +27,19 @@ from dume import sag
 # The mat's top surface in the arm's frame: the desk the base is screwed to, plus the mat
 # (3.24 mm, measured with calipers 2026-12-06).
 MAT_Z = sag.BASE_BOTTOM_Z + 0.00324
-# Arm folded up out of the camera's view of the mat (checked on the real camera).
-LOOK_POSE = np.array([0.0, -60.0, 10.0, 60.0, 0.0, 5.0])
+# Where the arm waits while the camera looks: the "middle of every joint" pose calibration
+# starts from (all joints at 0: straight out in front, 23 cm and more above the desk, which
+# is above everything the camera sees).
+LOOK_POSE = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 5.0])
+
+
+def look_pose(joint_trim=None) -> np.ndarray:
+    """The calibration middle pose as the servos know it. A joint-zero trim says where a servo's
+    own middle really is, so it is added back to land on the pose that was set by hand."""
+    q = LOOK_POSE.copy()
+    if joint_trim is not None:
+        q[:5] += np.asarray(joint_trim, float)[:5]
+    return q
 # Where objects are looked for: on the mat, inside what the gripper reaches pointing down.
 # Further left the base hides the mat; further right is the mat's stitched edge.
 WORKSPACE = dict(x=(0.115, 0.285), y=(-0.045, 0.050))

@@ -276,12 +276,13 @@ dictionary. Not done yet: the camera's pose in the arm's frame.
 ## Picking by sight (`dume pick`)
 
 ```bash
-dume pick --look     # lift out of view, report what is on the mat, save the annotated picture
+dume pick --look     # go to the middle pose, report what is on the mat, save the annotated picture
 dume pick            # ... then grasp the nearest object that fits, lift it, put it back
 dume pick --keep     # hold it up until Enter
 ```
 
-The arm folds up out of the camera's view and one frame is searched for anything that does
+The arm first goes to the pose calibration starts from (every joint at the middle of its
+range: straight out in front, above everything the camera sees), then one frame is searched for anything that does
 not look like the mat (the mat's shading is modelled as a smooth surface, so uneven light is
 not an object). An object's bottom centre in the picture is where it meets the mat, and a
 pixel on the mat maps to one point on the desk (the plane-to-plane homography, computed as a

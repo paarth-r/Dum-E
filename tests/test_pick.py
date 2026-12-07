@@ -104,3 +104,9 @@ def test_the_grasp_closes_at_the_bottom_lifts_and_puts_back(view, kin):
     assert grip[-1] == pytest.approx(plan.open) and z[-1] == pytest.approx(plan.z_hover, abs=1e-3)
     assert z.min() > pick.MAT_Z                              # the tip frame never reached the mat
     assert np.max(np.abs(np.diff(np.array(io.sent)[:, :5], axis=0))) < 2.0  # no jumps between ticks
+
+
+def test_the_look_pose_is_the_calibration_middle_as_the_servos_know_it():
+    np.testing.assert_allclose(pick.look_pose()[:5], 0.0)
+    trimmed = pick.look_pose([0, 0, -7.3, 0, 0, 0])
+    assert trimmed[2] == -7.3 and trimmed[5] == pick.LOOK_POSE[5]  # servo sees 0 once the trim is taken off

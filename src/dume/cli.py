@@ -812,7 +812,8 @@ def cmd_camera(args) -> int:
 def cmd_pick(args) -> int:
     """Look at the mat, find an object standing on it, and pick it up.
 
-    The arm lifts out of the camera's view, one frame is searched for anything that does not
+    The arm goes to the calibration middle pose (every joint mid-range, clear of the camera's
+    view), one frame is searched for anything that does not
     look like the mat, and the nearest object that fits the jaws is grasped from above, lifted,
     and (unless ``--keep``) put back. ``--look`` stops after reporting what it sees. The
     annotated picture is saved to ``~/.dume/camera/``. Ctrl-C stops in place.
@@ -843,9 +844,11 @@ def cmd_pick(args) -> int:
                   "Fold the arm to zero first (q in `dume run`).", file=sys.stderr)
             return 2
         try:
+            look = pick.look_pose(getattr(io, "joint_trim", None))
+            print("Moving to the calibration middle pose to look.")
             gs.move_slow(io, q, gs.READY, **move)
-            gs.move_slow(io, gs.READY, pick.LOOK_POSE, **move)
-            at = pick.LOOK_POSE
+            gs.move_slow(io, gs.READY, look, **move)
+            at = look
             time.sleep(0.4)
             frame = cam.settle(15)
             found = pick.detect(frame.image, view)
@@ -878,7 +881,7 @@ def cmd_pick(args) -> int:
                 input()
                 plan_q = pick.run_release(io, kin, plan, at, dt=cfg.dt)
                 at = plan_q
-            look = pick.LOOK_POSE.copy()
+            look = look.copy()
             look[5] = at[5]
             gs.move_slow(io, at, look, **move)
             gs.move_slow(io, look, gs.READY, **move)
