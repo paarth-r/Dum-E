@@ -395,3 +395,59 @@ def see(image, view: MatView, segmenter=None) -> list[Detection]:
         except ImportError:
             segmenter.source = "none"  # the model is not installed on this machine
     return detect(image, view)
+
+
+def run_carry_and_drop(io, kin, plan: GraspPlan, start, drop_q, *, lower: float = 0.04, carry_z: float = 0.12,
+                       joint_speed_dps: float = 40.0, speed: float = 0.04, dt: float = 0.02,
+                       realtime: bool = True, say=lambda s: None) -> np.ndarray:
+    """Carry a held object from above the pick spot to the saved ``drop_q`` pose, lower it
+    ``lower`` metres straight down (as far as the arm can), let go, and come back up.
+
+    The object is first raised to ``carry_z`` (or as high as the arm can point down there) so
+    the swing over to the drop pose clears what is on the desk. The gripper stays closed the
+    whole way whatever ``drop_q`` says, and keeps the tilt it has in ``drop_q`` while lowering.
+    Returns the last commanded joints (at the drop pose, jaws open).
+    """
+    move = dict(speed_dps=joint_speed_dps, dt=dt, realtime=realtime)
+    line = dict(speed=speed, dt=dt, realtime=realtime)
+    q = np.asarray(start, float)
+    top = next((z for z in (carry_z, carry_z - 0.02, carry_z - 0.04) if sag.solve_down(kin, plan.x, z) is not None),
+               plan.z_hover)
+    if top > plan.z_hover + 1e-6:
+        say("raising it clear")
+        q = _line(io, kin, plan, plan.z_hover, top, plan.closed, seed=q, **line)
+    say("carrying it to the drop pose")
+    drop = np.asarray(drop_q, float).copy()
+    drop[5] = plan.closed
+    gs.move_slow(io, q, drop, **move)
+    # Straight down from the drop pose, keeping its tilt.
+    T = kin.fk(drop)
+    ax, ay = sag._pan_axis_xy(kin)
+    x = ax + math.hypot(T[0, 3] - ax, T[1, 3] - ay)
+    z0, pitch = float(T[2, 3]), float(drop[1] + drop[2] + drop[3])
+    path = []
+    for z in np.linspace(z0, z0 - lower, max(2, int(lower / (speed * dt)) + 1))[1:]:
+        seed = path[-1] if path else drop
+        nxt = sag.solve_down(kin, x, float(z), pitch=pitch, seed=np.r_[0.0, seed[1:]])
+        if nxt is None:
+            break  # as low as the arm goes here
+        nxt[0], nxt[4], nxt[5] = drop[0], drop[4], plan.closed
+        if np.max(np.abs(nxt[:5] - seed[:5])) > 5.0:
+            break  # the solver jumped to another posture: stop lowering rather than lurch
+        path.append(nxt)
+    say(f"lowering it {abs(z0 - kin.fk(path[-1])[2, 3]) * 1000:.0f} mm" if path else "cannot lower here; dropping from the drop pose")
+    q = drop
+    for q in path:
+        io.write_joints(q)
+        if realtime:
+            time.sleep(dt)
+    say("letting go")
+    q = _grip(io, q, plan.open, seconds=0.6, dt=dt, realtime=realtime)
+    for nxt in reversed(path[:-1]):
+        q = np.r_[nxt[:5], plan.open]
+        io.write_joints(q)
+        if realtime:
+            time.sleep(dt)
+    up = np.r_[drop[:5], plan.open]
+    gs.move_slow(io, q, up, **move)
+    return up

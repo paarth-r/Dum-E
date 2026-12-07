@@ -297,6 +297,20 @@ workspace is the strip of mat the gripper reaches pointing down and the camera s
 (x 11.5 to 28.5 cm, y -4.5 to +5 cm); objects wider than 55 mm are refused; two objects one
 behind the other merge into one; the jaws always open across the line from base to object.
 
+## Clearing the mat (`dume cleanup`)
+
+```bash
+dume save-pose --name drop    # once: hold the gripper over the box
+dume cleanup                  # pick up everything reachable and drop it in the box
+dume cleanup --lower-mm 60    # lower further into the box before letting go (default 40)
+```
+
+Repeats until the mat is clear: middle pose, look, pick the nearest reachable object, raise it,
+swing to the `drop` pose, lower it straight down, let go. It stops when nothing reachable is
+left, after trying the same spot twice (there is no grip sensing, so a missed grasp looks like
+an object that is still there), or after `--max` objects, then folds to zero. Each look is
+saved as `~/.dume/camera/cleanup-<time>.jpg`.
+
 ## Camera dashboard (`dume dashboard`)
 
 A live page of what the camera sees, with the workspace outline and every object `dume pick`

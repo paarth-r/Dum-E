@@ -921,6 +921,101 @@ def cmd_pick(args) -> int:
     return code
 
 
+def cmd_cleanup(args) -> int:
+    """Clear the mat: pick up every object the arm can reach and drop it in the box.
+
+    Repeats: go to the calibration middle pose, look, pick the nearest reachable object, carry
+    it to the saved ``drop`` pose (`dume save-pose --name drop`), lower it into the box, let go.
+    Stops when nothing reachable is left, when the same spot has been tried twice (the grasp is
+    not working there), or after ``--max`` objects; then folds to zero. Ctrl-C stops in place.
+    """
+    import cv2
+
+    from dume import camera, dashboard, intrinsics, pick, sag, segment
+    from dume import gravity_sweep as gs
+    from dume.poses import DEFAULT_JOINT_STORE, JointPoseStore
+    from dume.service import DumeArm
+
+    intr = intrinsics.Intrinsics.load()
+    if intr is None:
+        print("No lens calibration (~/.dume/camera_intrinsics.json).", file=sys.stderr)
+        return 2
+    poses = JointPoseStore(DEFAULT_JOINT_STORE)
+    if not poses.has(args.drop_pose):
+        print(f"No saved pose named '{args.drop_pose}'. Hold the gripper over the box and run "
+              f"`dume save-pose --name {args.drop_pose}`.", file=sys.stderr)
+        return 2
+    drop_q = np.asarray(poses.get(args.drop_pose), float)
+    view = pick.MatView(intr, pick.CameraPose.load())
+    seg = segment.Segmenter()
+    cfg = ControllerConfig()
+    move = dict(speed_dps=args.speed, dt=cfg.dt, realtime=True)
+    shared = dashboard.fetch_frame() is not None
+    with contextlib.ExitStack() as stack:
+        arm = stack.enter_context(DumeArm(config=cfg))
+        cam = None if shared else stack.enter_context(camera.Camera())
+
+        def look_now():
+            if cam is not None:
+                return cam.settle(15).image
+            time.sleep(0.6)  # let a frame taken after the arm stopped arrive
+            image = dashboard.fetch_frame()
+            if image is None:
+                raise ValueError("The dashboard stopped answering.")
+            return image
+
+        io, kin = arm.arm, arm.kin
+        if not io.is_calibrated():
+            print("Arm is not calibrated. Run `dume calibrate` first.", file=sys.stderr)
+            return 2
+        at = io.read_joints()
+        look = pick.look_pose(getattr(io, "joint_trim", None))
+        tried: list = []
+        moved = 0
+        try:
+            while moved < args.max:
+                look[5] = at[5]
+                gs.move_slow(io, at, look, **move)
+                at = look.copy()
+                image = look_now()
+                found = pick.see(image, view, seg)
+                out = Path.home() / ".dume" / "camera" / time.strftime("cleanup-%Y%m%d-%H%M%S.jpg")
+                out.parent.mkdir(parents=True, exist_ok=True)
+                cv2.imwrite(str(out), pick.annotate(image, view, found))
+                target = plan = None
+                for d in found:
+                    if d.problem or sum(np.linalg.norm(d.center - t) < 0.02 for t in tried) >= 2:
+                        continue
+                    try:
+                        target, plan = d, pick.plan_grasp(d, kin)
+                        break
+                    except ValueError:
+                        continue
+                left = [d for d in found if d is not target]
+                if target is None:
+                    print(f"Nothing left that I can pick up ({len(found)} thing(s) still in view)." if found
+                          else "The mat is clear.")
+                    break
+                tried.append(target.center)
+                print(f"[{moved + 1}] object at x {target.center[0] * 100:.1f} cm, y {target.center[1] * 100:+.1f} cm, "
+                      f"about {target.width * 1000:.0f} mm wide ({len(left)} other(s) in view)")
+                say = lambda s: print("    " + s)  # noqa: E731
+                at = pick.run_grasp(io, kin, plan, at, put_back=False, lift_hold_s=0.3, dt=cfg.dt, say=say)
+                at = pick.run_carry_and_drop(io, kin, plan, at, drop_q, lower=args.lower_mm / 1000.0,
+                                             dt=cfg.dt, say=say)
+                moved += 1
+            gs.move_slow(io, at, np.r_[gs.READY[:5], at[5]], **move)
+            gs.move_slow(io, np.r_[gs.READY[:5], at[5]], sag.REST_POSE, **move)
+        except KeyboardInterrupt:
+            print("\nStopped; the arm is holding where it is until this exits.")
+            return 1
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+    print(f"Moved {moved} object(s) to the box.")
+    return 0
+
+
 def cmd_dashboard(args) -> int:
     """Serve the live camera page (http://<this machine>:<port>/camA) until Ctrl-C."""
     from dume import dashboard
@@ -1146,6 +1241,12 @@ def build_parser() -> argparse.ArgumentParser:
     ppk.add_argument("--exposure", type=float, default=None, help="manual camera exposure (default: auto)")
     ppk.add_argument("--speed", type=float, default=40.0, help="joint speed between poses, deg/s")
 
+    pcl = sub.add_parser("cleanup", help="pick up every reachable object on the mat and drop it in the box")
+    pcl.add_argument("--drop-pose", default="drop", help="saved pose above the box (default: drop)")
+    pcl.add_argument("--lower-mm", type=float, default=40.0, help="how far to lower into the box before letting go")
+    pcl.add_argument("--max", type=int, default=10, help="stop after this many objects (default 10)")
+    pcl.add_argument("--speed", type=float, default=40.0, help="joint speed between poses, deg/s")
+
     pdb = sub.add_parser("dashboard", help="serve a live camera page with detected objects drawn on it")
     pdb.add_argument("--port", type=int, default=8000, help="port to serve on (default 8000)")
     pdb.add_argument("--device", help="camera device path (default: the first /dev/v4l/by-id camera)")
@@ -1165,7 +1266,7 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-_HARDWARE_COMMANDS = {"save-pose", "run", "record", "goto", "feel", "gravity-sweep", "sag-probe", "pick"}
+_HARDWARE_COMMANDS = {"save-pose", "run", "record", "goto", "feel", "gravity-sweep", "sag-probe", "pick", "cleanup"}
 
 
 def _preload() -> None:
@@ -1186,6 +1287,7 @@ Commands (same flags as on the command line; `<command> -h` for details):
   camera [--joints] [--exposure N]                    check the camera, save a frame
   camera board | camera calibrate --square-mm N       print the target, solve the lens
   pick [--look] [--keep]                              see an object on the mat and pick it up
+  cleanup [--lower-mm N]                              pick up everything reachable, drop it in the box
   dashboard [--port N]                                live camera page with detections drawn on it
   help, exit (or Ctrl-D)"""
 
@@ -1257,6 +1359,7 @@ _COMMANDS = {
     "sag-probe": cmd_sag_probe,
     "camera": cmd_camera,
     "pick": cmd_pick,
+    "cleanup": cmd_cleanup,
     "dashboard": cmd_dashboard,
     "segment-server": cmd_segment_server,
     "shell": cmd_shell,

@@ -115,3 +115,30 @@ def test_the_look_pose_is_the_calibration_middle_as_the_servos_know_it():
     np.testing.assert_allclose(pick.look_pose()[:5], 0.0)
     trimmed = pick.look_pose([0, 0, -7.3, 0, 0, 0])
     assert trimmed[2] == -7.3 and trimmed[5] == pick.LOOK_POSE[5]  # servo sees 0 once the trim is taken off
+
+
+def test_carry_and_drop_keeps_hold_until_it_is_down_in_the_box(view, kin):
+    class Log:
+        def __init__(self):
+            self.sent = []
+
+        def write_joints(self, q):
+            self.sent.append(np.array(q, float))
+
+    d = pick.detect(scene(view, [(0.2, 0.0, 0.03, 0.04, (60, 90, 220))]), view)[0]
+    plan = pick.plan_grasp(d, kin)
+    drop = np.array([-89.0, -28.1, 16.6, 90.3, 0.0, 4.2])   # the pose saved on the real arm
+    start = pick._pose(kin, plan, plan.z_hover, plan.closed)
+    io = Log()
+    end = pick.run_carry_and_drop(io, kin, plan, start, drop, lower=0.04, realtime=False)
+    sent = np.array(io.sent)
+    z = np.array([kin.fk(q)[2, 3] for q in sent])
+    opening = np.nonzero(np.diff(sent[:, 5]) > 1)[0]
+    z_drop = kin.fk(drop)[2, 3]
+    assert z[opening].max() < z_drop - 0.035                  # it only lets go once lowered
+    assert np.all(sent[: opening[0], 5] <= plan.closed + 1e-9)  # and held on all the way there
+    low = kin.fk(sent[opening[0]])
+    np.testing.assert_allclose(low[:2, 3], kin.fk(drop)[:2, 3], atol=0.004)  # straight down
+    np.testing.assert_allclose(end[:5], drop[:5])
+    assert end[5] == plan.open
+    assert np.max(np.abs(np.diff(sent[:, :5], axis=0))) < 2.0  # no jumps between ticks
