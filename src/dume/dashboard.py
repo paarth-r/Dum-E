@@ -228,8 +228,7 @@ def camera_feed(name: str = "camA", device: str | None = None, exposure: float |
     """A feed on a real camera, with detections drawn if the lens calibration exists."""
     from dume import camera, intrinsics, pick
 
-    cam = camera.Camera(device, exposure=exposure)
-    cam.open()
+    cam = camera.ReconnectingCamera(device, exposure=exposure)
     intr = intrinsics.Intrinsics.load()
     detect = annotate = None
     if intr is not None:

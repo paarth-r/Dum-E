@@ -24,7 +24,9 @@ _AE_MANUAL, _AE_AUTO = 1, 3
 
 def find_device() -> str | None:
     """The camera's device path: a stable by-id name if there is one, else the first node."""
-    for pattern in ("/dev/v4l/by-id/*-video-index0", "/dev/video*"):
+    # /hostdev is the host's whole /dev as the container sees it: a camera that is replugged
+    # gets a new /dev/videoN, which only exists there.
+    for pattern in ("/hostdev/v4l/by-id/*-video-index0", "/dev/v4l/by-id/*-video-index0", "/dev/video*"):
         found = sorted(glob.glob(pattern))
         if found:
             return found[0]
@@ -35,6 +37,37 @@ def find_device() -> str | None:
 class Frame:
     image: np.ndarray   # BGR, (height, width, 3), uint8
     t: float            # time.monotonic() when the frame was handed over by the driver
+
+
+class ReconnectingCamera:
+    """Reads frames from a camera and, when it stops answering (unplugged, USB reset, renumbered),
+    closes it and looks for it again. ``read()`` raises while the camera is away."""
+
+    def __init__(self, device: str | None = None, *, retry_s: float = 1.0, make=None, **camera_kw):
+        self._device, self._retry_s, self._kw = device, retry_s, camera_kw
+        self._make = make or (lambda: Camera(self._device, **self._kw))
+        self._cam = None
+        self._next_try = 0.0
+        self.reconnects = -1
+
+    def read(self) -> Frame:
+        if self._cam is None:
+            if time.monotonic() < self._next_try:
+                raise RuntimeError("Camera is not connected.")
+            self._next_try = time.monotonic() + self._retry_s
+            cam = self._make()
+            cam.open()  # raises RuntimeError if it is not there
+            self._cam, self.reconnects = cam, self.reconnects + 1
+        try:
+            return self._cam.read()
+        except RuntimeError:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        if self._cam is not None:
+            self._cam.close()
+            self._cam = None
 
 
 class Camera:

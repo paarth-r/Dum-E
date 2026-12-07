@@ -62,6 +62,8 @@ if ls /dev/video* >/dev/null 2>&1 && [ -z "${DUME_NO_CAMERA:-}" ]; then
     for v in /dev/video*; do args+=(--device "$v"); done
     args+=(--device-cgroup-rule 'c 81:* rmw')
     [ -d /dev/v4l ] && args+=(-v /dev/v4l:/dev/v4l:ro)
+    # The host's /dev, so a camera that comes back as a new /dev/videoN is still reachable.
+    args+=(-v /dev:/hostdev)
     getent group video >/dev/null && args+=(--group-add "$(getent group video | cut -d: -f3)")
 fi
 

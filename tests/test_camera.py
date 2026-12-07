@@ -72,3 +72,18 @@ def test_snap_pairs_a_frame_with_the_joints_and_saves_both(tmp_path):
     assert cv2.imread(str(jpg)).shape == (800, 1280, 3)
     meta = json.loads((tmp_path / "pair_001.json").read_text())
     assert meta["joints_deg"][1] == -18.0 and meta["t_joints"] >= meta["t_frame"]
+
+
+def test_a_camera_that_drops_out_is_reopened():
+    caps = []
+
+    def make():
+        caps.append(FakeCapture(frames=2))
+        return camera.Camera(capture=caps[-1])
+
+    cam = camera.ReconnectingCamera(make=make, retry_s=0.0)
+    cam.read()
+    with pytest.raises(RuntimeError):
+        cam.read(), cam.read()          # the first capture runs dry: the camera has gone away
+    assert caps[0].released
+    assert cam.read().image.shape == (800, 1280, 3) and len(caps) == 2 and cam.reconnects == 1
