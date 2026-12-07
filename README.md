@@ -306,10 +306,13 @@ dume cleanup                  # pick up everything reachable and drop it in the 
 dume cleanup --lower-mm 60    # lower further into the box before letting go (default 40)
 ```
 
-Repeats until the mat is clear: middle pose, look, pick the nearest reachable object, raise it,
-swing to the `drop` pose, lower it straight down, let go. It stops when nothing reachable is
-left, after trying the same spot twice (there is no grip sensing, so a missed grasp looks like
-an object that is still there), or after `--max` objects, then folds to zero. Each look is
+It looks once from the middle pose, then works through what it saw: pick the next object,
+raise it, swing to the `drop` pose, lower it straight down, let go, straight on to the next.
+The arm does not lift until the jaws have stopped closing, and where they stopped says whether
+anything is held: jaws that shut all the way grasped nothing, so nothing is carried to the box
+and the arm goes back to the middle pose to look again. It also looks again when the list is
+finished, to confirm the mat is clear. It stops when nothing reachable is left, when the same
+spot has come up empty three times, or after `--max` objects, then folds to zero. Each look is
 saved as `~/.dume/camera/cleanup-<time>.jpg`.
 
 ## Camera dashboard (`dume dashboard`)

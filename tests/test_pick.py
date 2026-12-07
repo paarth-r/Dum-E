@@ -108,18 +108,55 @@ def test_the_workspace_is_the_reachable_ring_cut_to_the_mat(kin):
     assert ring[:, 0].max() > 0.37                   # far more than the old 28.5 cm strip
 
 
-def test_the_grasp_closes_at_the_bottom_lifts_and_puts_back(view, kin):
-    class Log:
-        def __init__(self):
-            self.sent = []
+class FakeArm:
+    """Records what it is sent. Its jaws lag the command a little and cannot close past
+    ``stops_at`` (an object between them; None = nothing there)."""
 
-        def write_joints(self, q):
-            self.sent.append(np.array(q, float))
+    def __init__(self, stops_at=None):
+        self.sent, self.stops_at, self.jaw = [], stops_at, 100.0
 
+    def write_joints(self, q):
+        q = np.array(q, float)
+        self.sent.append(q)
+        self.jaw += np.clip(q[5] - self.jaw, -12.0, 12.0)   # the jaw takes several ticks to get there
+        if self.stops_at is not None:
+            self.jaw = max(self.jaw, self.stops_at)
+
+    def read_joints(self):
+        return np.r_[self.sent[-1][:5], self.jaw]
+
+    def read_loads(self):
+        return np.array([0, 0, 0, 0, 0, 300.0 if self.stops_at is not None else 20.0])
+
+
+def test_the_arm_waits_for_the_jaws_to_stop_before_lifting(view, kin):
     d = pick.detect(scene(view, [(0.2, 0.0, 0.03, 0.04, (60, 90, 220))]), view)[0]
     plan = pick.plan_grasp(d, kin)
-    io = Log()
+    io = FakeArm(stops_at=38.0)
+    pick.run_grasp(io, kin, plan, pick.LOOK_POSE, realtime=False, lift_hold_s=0.1, put_back=False)
+    sent = np.array(io.sent)
+    z = np.array([kin.fk(q)[2, 3] for q in sent])
+    at_bottom = np.nonzero(z < plan.z_grasp + 1e-4)[0]
+    closing_cmd_done = np.nonzero(sent[:, 5] <= plan.closed + 1e-9)[0][0]
+    assert at_bottom[-1] - closing_cmd_done >= 10      # it stayed down well after commanding closed
+    assert plan.held and plan.grip_load == 300.0 and sent[-1][5] == plan.closed
+
+
+def test_jaws_that_shut_on_nothing_mean_no_lift_and_no_carry(view, kin):
+    d = pick.detect(scene(view, [(0.2, 0.0, 0.03, 0.04, (60, 90, 220))]), view)[0]
+    plan = pick.plan_grasp(d, kin)
+    io = FakeArm(stops_at=None)
+    end = pick.run_grasp(io, kin, plan, pick.LOOK_POSE, realtime=False, put_back=False)
+    assert not plan.held and plan.grip_at < plan.closed + pick.HELD_MARGIN
+    assert end[5] == plan.open and kin.fk(end)[2, 3] == pytest.approx(plan.z_hover, abs=1e-3)
+
+
+def test_the_grasp_closes_at_the_bottom_lifts_and_puts_back(view, kin):
+    d = pick.detect(scene(view, [(0.2, 0.0, 0.03, 0.04, (60, 90, 220))]), view)[0]
+    plan = pick.plan_grasp(d, kin)
+    io = FakeArm(stops_at=38.0)
     pick.run_grasp(io, kin, plan, pick.LOOK_POSE, realtime=False, lift_hold_s=0.1)
+    assert plan.held and plan.grip_at == pytest.approx(38.0)
     z = np.array([kin.fk(q)[2, 3] for q in io.sent])
     grip = np.array([q[5] for q in io.sent])
     closing = np.nonzero(np.diff(grip) < -1)[0]
