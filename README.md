@@ -273,6 +273,28 @@ saves `~/.dume/camera_intrinsics.json` (not if the error is over 1 px). The view
 beside it. Loose tags for locating things in the arm's frame use ids 40-49 of the same
 dictionary. Not done yet: the camera's pose in the arm's frame.
 
+## Picking by sight (`dume pick`)
+
+```bash
+dume pick --look     # lift out of view, report what is on the mat, save the annotated picture
+dume pick            # ... then grasp the nearest object that fits, lift it, put it back
+dume pick --keep     # hold it up until Enter
+```
+
+The arm folds up out of the camera's view and one frame is searched for anything that does
+not look like the mat (the mat's shading is modelled as a smooth surface, so uneven light is
+not an object). An object's bottom centre in the picture is where it meets the mat, and a
+pixel on the mat maps to one point on the desk (the plane-to-plane homography, computed as a
+ray through the calibrated lens meeting the mat plane). Its width in the picture gives a rough
+size; the centre is taken half a width further along the line of sight. The gripper comes
+straight down around that, closes, lifts, and puts it back.
+
+Limits today: the camera pose is the mount's CAD pose (`~/.dume/camera_pose.json` overrides
+it), so expect up to a centimetre of error; dark objects on the dark mat are invisible; the
+workspace is the strip of mat the gripper reaches pointing down and the camera sees
+(x 11.5 to 28.5 cm, y -4.5 to +5 cm); objects wider than 55 mm are refused; two objects one
+behind the other merge into one; the jaws always open across the line from base to object.
+
 ## Simulation (`dume sim`)
 
 A PyBullet harness that runs the exact control stack over a kinematic arm — no hardware needed.
@@ -326,7 +348,7 @@ wrist_roll, gripper`. The first five are degrees; the gripper is normalised 0-10
 | Force sensing (`dume feel`) | built; 50 Hz confirmed on hardware; `dume gravity-sweep` calibration verified in sim, first hardware run pending |
 | Sag compensation (`dume sag-probe`) | built; probe runs on the arm, but the 2026-12-06 runs crossed a mousepad edge and measured its 1.5 mm step, not droop, so no curve is active. Either side of the edge the landing height is flat to about 1 mm. The probe needs a flat surface and cannot see a droop that is the same at every reach |
 | Grasp sensing, collision detection, compliance, zero-g | designed, not built ([design](docs/superpowers/specs/2026-09-08-force-sensing-design.md)) |
-| Perception | camera brought up on the Jetson 2026-12-06 (`dume camera`); next: lens intrinsics, then the camera's pose in the arm's frame. The earlier end-effector camera stack was removed on 2026-09-14 |
+| Perception | camera and lens calibration up on the Jetson 2026-12-06; `dume pick` finds an object on the mat and grasps it (camera pose from CAD, not yet measured). The earlier end-effector camera stack was removed on 2026-09-14 |
 | Imitation learning | recording format and policy interface exist; diffusion-policy training is a stub |
 
 Design notes for each feature live in `docs/superpowers/specs/`.

@@ -1,0 +1,106 @@
+"""Seeing an object on the mat and picking it: synthetic pictures through the real lens model
+and camera pose, and the grasp sequence on a fake arm."""
+
+import numpy as np
+import pytest
+
+cv2 = pytest.importorskip("cv2")
+
+from dume import intrinsics, pick, sag  # noqa: E402
+from dume.kinematics import Kinematics  # noqa: E402
+
+W, H = 1280, 800
+
+
+@pytest.fixture(scope="module")
+def view():
+    intr = intrinsics.Intrinsics.from_values(
+        [[908.9, 0, 675.4], [0, 909.5, 352.1], [0, 0, 1]], [0.0436, -0.0615, -0.0003, -0.0005, 0.0001], (W, H))
+    return pick.MatView(intr, pick.CameraPose.right_mount_from_cad())
+
+
+@pytest.fixture(scope="module")
+def kin():
+    return Kinematics()
+
+
+def scene(view, objects=()):
+    """A mat that shades from dark to lighter across the picture, with upright cylinders
+    (x, y, diameter, height, BGR colour) standing on it."""
+    v, u = np.mgrid[0:H, 0:W]
+    shade = 45 + 35 * (u / W) + 15 * (v / H)
+    img = np.stack([shade + 6, shade, shade - 4], axis=-1)
+    img += np.random.default_rng(0).normal(0, 2.0, img.shape)
+    img = np.clip(img, 0, 255).astype(np.uint8)
+    for x, y, dia, height, colour in objects:
+        ang = np.linspace(0, 2 * np.pi, 40, endpoint=False)
+        ring = np.column_stack([x + dia / 2 * np.cos(ang), y + dia / 2 * np.sin(ang)])
+        pts = np.vstack([np.column_stack([ring, np.full(40, view.mat_z)]),
+                         np.column_stack([ring, np.full(40, view.mat_z + height)])])
+        cv2.fillConvexPoly(img, cv2.convexHull(view.to_pixels(pts).astype(np.int32)), colour)
+    return img
+
+
+def test_pixels_and_mat_points_round_trip(view):
+    pts = np.array([[0.15, 0.0, view.mat_z], [0.25, -0.04, view.mat_z], [0.2, 0.04, view.mat_z]])
+    np.testing.assert_allclose(view.on_plane(view.to_pixels(pts)), pts, atol=2e-4)
+
+
+def test_an_empty_shaded_mat_has_nothing_on_it(view):
+    assert pick.detect(scene(view), view) == []
+
+
+@pytest.mark.parametrize("x,y,dia,height", [(0.18, 0.0, 0.03, 0.04), (0.24, -0.02, 0.04, 0.06), (0.15, 0.03, 0.025, 0.02)])
+def test_an_object_is_found_where_it_stands_with_about_the_right_size(view, x, y, dia, height):
+    found = pick.detect(scene(view, [(x, y, dia, height, (60, 90, 220))]), view)
+    assert len(found) == 1
+    d = found[0]
+    np.testing.assert_allclose(d.center, [x, y], atol=0.008)
+    assert d.width == pytest.approx(dia, rel=0.3)
+    assert d.height == pytest.approx(height, rel=0.4)
+    assert not d.problem
+
+
+def test_objects_come_nearest_first_and_unpickable_ones_say_why(view):
+    # Side by side as the camera sees them (one behind the other would merge into one blob).
+    found = pick.detect(scene(view, [(0.26, -0.03, 0.03, 0.04, (220, 220, 220)),
+                                     (0.15, 0.03, 0.075, 0.03, (40, 200, 60))]), view)
+    assert len(found) == 2 and found[0].reach < found[1].reach
+    assert "too wide" in found[0].problem and not found[1].problem
+
+
+def test_the_plan_puts_the_gripper_over_the_object_and_never_into_the_mat(view, kin):
+    d = pick.detect(scene(view, [(0.2, -0.03, 0.03, 0.04, (60, 90, 220))]), view)[0]
+    plan = pick.plan_grasp(d, kin)
+    q = pick._pose(kin, plan, plan.z_grasp, plan.open)
+    T = kin.fk(q)
+    np.testing.assert_allclose(T[:2, 3], d.center, atol=0.002)
+    assert T[2, 2] < -0.99  # pointing straight down
+    assert plan.z_grasp - sag.JAW_PAST_TIP >= pick.MAT_Z + 0.003 - 1e-9
+    assert plan.z_hover > plan.z_grasp + 0.03
+    d.problem = "too wide"
+    with pytest.raises(ValueError):
+        pick.plan_grasp(d, kin)
+
+
+def test_the_grasp_closes_at_the_bottom_lifts_and_puts_back(view, kin):
+    class Log:
+        def __init__(self):
+            self.sent = []
+
+        def write_joints(self, q):
+            self.sent.append(np.array(q, float))
+
+    d = pick.detect(scene(view, [(0.2, 0.0, 0.03, 0.04, (60, 90, 220))]), view)[0]
+    plan = pick.plan_grasp(d, kin)
+    io = Log()
+    pick.run_grasp(io, kin, plan, pick.LOOK_POSE, realtime=False, lift_hold_s=0.1)
+    z = np.array([kin.fk(q)[2, 3] for q in io.sent])
+    grip = np.array([q[5] for q in io.sent])
+    closing = np.nonzero(np.diff(grip) < -1)[0]
+    assert z[closing].max() < plan.z_grasp + 1e-3            # the jaws only close at the bottom
+    lifted = np.nonzero((grip < 10) & (z > plan.z_hover - 1e-3))[0]
+    assert lifted.size > 0                                   # it was carried up closed
+    assert grip[-1] == pytest.approx(plan.open) and z[-1] == pytest.approx(plan.z_hover, abs=1e-3)
+    assert z.min() > pick.MAT_Z                              # the tip frame never reached the mat
+    assert np.max(np.abs(np.diff(np.array(io.sent)[:, :5], axis=0))) < 2.0  # no jumps between ticks

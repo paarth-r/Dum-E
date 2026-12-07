@@ -1,0 +1,330 @@
+"""See an object on the dark desk mat and pick it up.
+
+The camera is fixed beside the base, looking across the mat. An object is whatever stands out
+from the mat's colour. Its bottom centre in the picture is where it meets the mat, and a pixel
+on the mat maps to one point on the desk (a plane-to-plane homography, done here as a ray
+through the lens meeting the mat plane), so that gives the object's near edge in the arm's
+frame. Its width in the picture gives a rough size, the centre is taken half a width further
+along the line of sight, and the gripper comes straight down around that.
+
+Limits: dark objects on the dark mat are invisible, size is rough, and the jaws always open
+across the line from the base to the object (fine for round or small things).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from dume import gravity_sweep as gs
+from dume import sag
+
+# The mat's top surface in the arm's frame: the desk the base is screwed to, plus the mat
+# (3.24 mm, measured with calipers 2026-12-06).
+MAT_Z = sag.BASE_BOTTOM_Z + 0.00324
+# Arm folded up out of the camera's view of the mat (checked on the real camera).
+LOOK_POSE = np.array([0.0, -60.0, 10.0, 60.0, 0.0, 5.0])
+# Where objects are looked for: on the mat, inside what the gripper reaches pointing down.
+# Further left the base hides the mat; further right is the mat's stitched edge.
+WORKSPACE = dict(x=(0.115, 0.285), y=(-0.045, 0.050))
+REACH = (0.085, 0.228)        # metres from the pan axis the tip can point straight down at
+MAX_HEIGHT = 0.08             # objects taller than this are cut off (the camera sees little higher)
+MAX_WIDTH = 0.055             # wider than this will not fit between the jaws
+DEFAULT_POSE_FILE = Path.home() / ".dume" / "camera_pose.json"
+
+
+@dataclass
+class CameraPose:
+    """Where the camera is in the arm's frame. ``R``'s columns are the camera's right, down and
+    forward axes; ``t`` is its position (m)."""
+    R: np.ndarray
+    t: np.ndarray
+
+    @classmethod
+    def right_mount_from_cad(cls) -> "CameraPose":
+        """The base mount on the robot's right, from the mount's CAD (good to about 5 mm and a
+        few degrees; on 2026-12-06 it put the jaw tip within about 20 px of where it appears)."""
+        R = np.array([[0.4331, -0.8827, -0.1820], [-0.3874, 0.0, -0.9219], [0.8138, 0.4698, -0.3420]]).T
+        return cls(R, np.array([0.027, -0.123, 0.072]))
+
+    @classmethod
+    def load(cls, path=DEFAULT_POSE_FILE) -> "CameraPose":
+        """A measured pose from ``path`` if there is one, else the CAD pose."""
+        try:
+            d = json.loads(Path(path).read_text())
+            return cls(np.asarray(d["R"], float).reshape(3, 3), np.asarray(d["t"], float).reshape(3))
+        except (OSError, ValueError, KeyError, TypeError):
+            return cls.right_mount_from_cad()
+
+
+class MatView:
+    """Maps between pixels and points in the arm's frame for one camera."""
+
+    def __init__(self, intr, pose: CameraPose, mat_z: float = MAT_Z):
+        self.intr, self.pose, self.mat_z = intr, pose, mat_z
+
+    def to_pixels(self, points) -> np.ndarray:
+        import cv2
+
+        pc = (self.pose.R.T @ (np.atleast_2d(np.asarray(points, float)) - self.pose.t).T).T
+        px, _ = cv2.projectPoints(pc.reshape(-1, 1, 3), np.zeros(3), np.zeros(3), self.intr.K, self.intr.dist)
+        return px.reshape(-1, 2)
+
+    def rays(self, pixels) -> np.ndarray:
+        """Unit directions in the arm's frame through each pixel."""
+        return (self.pose.R @ self.intr.rays(pixels).T).T
+
+    def on_plane(self, pixels, z: float | None = None) -> np.ndarray:
+        """The point each pixel sees on the horizontal plane at height ``z`` (default: the mat)."""
+        z = self.mat_z if z is None else z
+        d = self.rays(pixels)
+        s = (z - self.pose.t[2]) / d[:, 2]
+        return self.pose.t + s[:, None] * d
+
+    def workspace_masks(self, shape):
+        """(floor, volume): pixels showing the workspace's mat, and pixels an object standing in
+        it could cover (the floor swept up to ``MAX_HEIGHT``)."""
+        import cv2
+
+        (x0, x1), (y0, y1) = WORKSPACE["x"], WORKSPACE["y"]
+        corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        floor_px = self.to_pixels([(x, y, self.mat_z) for x, y in corners])
+        top_px = self.to_pixels([(x, y, self.mat_z + MAX_HEIGHT) for x, y in corners])
+        floor = np.zeros(shape[:2], np.uint8)
+        cv2.fillConvexPoly(floor, floor_px.astype(np.int32), 255)
+        volume = np.zeros(shape[:2], np.uint8)
+        cv2.fillConvexPoly(volume, cv2.convexHull(np.vstack([floor_px, top_px]).astype(np.int32)), 255)
+        return floor, volume
+
+
+@dataclass
+class Detection:
+    center: np.ndarray        # (x, y) of the object's middle on the mat, arm frame, m
+    contact: np.ndarray       # (x, y) where its near edge meets the mat
+    width: float              # m, across the line of sight
+    height: float             # m, rough
+    bottom_px: np.ndarray     # the bottom-centre pixel
+    box_px: tuple             # x, y, w, h in the picture
+    area_px: int
+    reach: float = 0.0        # m from the pan axis
+    problem: str = ""         # why it cannot be picked, if it cannot
+
+
+def foreground(image, floor_mask, *, threshold: float = 14.0) -> np.ndarray:
+    """Pixels that do not look like the mat.
+
+    The mat is one colour but not evenly lit (it shades and tints across the picture), so its
+    appearance is modelled as a smooth surface: a quadratic in pixel position per colour
+    channel, fitted to the workspace's mat with the pixels that do not fit (objects) dropped
+    and refitted. Whatever is further than ``threshold`` from that surface is foreground.
+    """
+    import cv2
+
+    small = cv2.resize(cv2.GaussianBlur(image, (5, 5), 0), None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
+    lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).astype(np.float32)
+    h, w = lab.shape[:2]
+    v, u = np.mgrid[0:h, 0:w]
+    un, vn = u / w - 0.5, v / h - 0.5
+    basis = np.stack([np.ones_like(un), un, vn, un * vn, un ** 2, vn ** 2], axis=-1).reshape(-1, 6)
+    values = lab.reshape(-1, 3)
+    use = cv2.resize(floor_mask, (w, h), interpolation=cv2.INTER_NEAREST).reshape(-1) > 0
+    weight = np.array([0.5, 1.0, 1.0])  # lightness counts half: glare changes it far more than hue
+    # Start from the darker half of the workspace: the mat is the darkest thing on it, so a
+    # large bright object cannot drag the first fit toward itself.
+    floor_idx = np.nonzero(use)[0]
+    use = np.zeros_like(use)
+    use[floor_idx[values[floor_idx, 0] <= np.median(values[floor_idx, 0])]] = True
+    floor_use = np.zeros_like(use)
+    floor_use[floor_idx] = True
+    for _ in range(4):
+        coef, *_ = np.linalg.lstsq(basis[use], values[use], rcond=None)
+        dist = np.linalg.norm((values - basis @ coef) * weight, axis=1)
+        keep = floor_use & (dist < max(0.6 * threshold, 2.5 * np.median(dist[use])))
+        if keep.sum() < 200:
+            break
+        use = keep
+    coef, *_ = np.linalg.lstsq(basis[use], values[use], rcond=None)
+    dist = np.linalg.norm((values - basis @ coef) * weight, axis=1).reshape(h, w)
+    mask = cv2.resize((dist > threshold).astype(np.uint8) * 255, (image.shape[1], image.shape[0]),
+                      interpolation=cv2.INTER_NEAREST)
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    return cv2.morphologyEx(cv2.morphologyEx(mask, cv2.MORPH_OPEN, k), cv2.MORPH_CLOSE, k, iterations=2)
+
+
+def detect(image, view: MatView, *, min_area: int = 500, threshold: float = 14.0) -> list[Detection]:
+    """Objects standing on the workspace's mat, nearest the base first."""
+    import cv2
+
+    floor, volume = view.workspace_masks(image.shape)
+    mask = cv2.bitwise_and(foreground(image, floor, threshold=threshold), volume)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    ax, ay = sag._pan_axis_xy(_kin())
+    out = []
+    for i in range(1, n):
+        if stats[i, cv2.CC_STAT_AREA] < min_area:
+            continue
+        ys, xs = np.nonzero(labels == i)
+        pts = np.column_stack([xs, ys]).astype(float)
+        # "Down" in the picture at this object: the camera is rolled, so it is not the y axis.
+        base = view.on_plane([pts.mean(axis=0)])[0]
+        up = np.diff(view.to_pixels([base, base + [0, 0, 0.02]]), axis=0)[0]
+        down = -up / np.linalg.norm(up)
+        across = np.array([-down[1], down[0]])
+        a, d = pts @ across, pts @ down
+        a0, a1 = np.percentile(a, [2, 98])
+        d_top, d_bot = np.percentile(d, [2, 98])
+        bottom = 0.5 * (a0 + a1) * across + d_bot * down
+        if not floor[int(np.clip(bottom[1], 0, floor.shape[0] - 1)), int(np.clip(bottom[0], 0, floor.shape[1] - 1))]:
+            continue  # stands outside the workspace (only its upper part pokes into view)
+        contact, left, right = view.on_plane([bottom, a0 * across + d_bot * down, a1 * across + d_bot * down])
+        width = float(np.linalg.norm(right - left))
+        sight = contact[:2] - view.pose.t[:2]
+        sight /= np.linalg.norm(sight)
+        center = contact[:2] + 0.5 * width * sight
+        # Height: where the ray through the top of the blob crosses the upright plane through the centre.
+        top_ray = view.rays([0.5 * (a0 + a1) * across + d_top * down])[0]
+        s = ((center - view.pose.t[:2]) @ sight) / (top_ray[:2] @ sight)
+        height = float(max(view.pose.t[2] + s * top_ray[2] - view.mat_z, 0.0))
+        det = Detection(center, contact[:2], width, height, bottom,
+                        tuple(int(v) for v in stats[i, :4]), int(stats[i, cv2.CC_STAT_AREA]),
+                        reach=float(math.hypot(center[0] - ax, center[1] - ay)))
+        if width > MAX_WIDTH:
+            det.problem = f"too wide for the jaws ({width * 1000:.0f} mm)"
+        elif not REACH[0] <= det.reach <= REACH[1]:
+            det.problem = f"out of reach ({det.reach * 100:.0f} cm from the pan axis)"
+        out.append(det)
+    return sorted(out, key=lambda d: d.reach)
+
+
+def annotate(image, view: MatView, detections) -> np.ndarray:
+    """The picture with the workspace outline and each detection drawn on it."""
+    import cv2
+
+    img = image.copy()
+    (x0, x1), (y0, y1) = WORKSPACE["x"], WORKSPACE["y"]
+    ring = view.to_pixels([(x0, y0, view.mat_z), (x1, y0, view.mat_z), (x1, y1, view.mat_z), (x0, y1, view.mat_z)])
+    cv2.polylines(img, [ring.astype(np.int32)], True, (0, 255, 0), 1)
+    for d in detections:
+        colour = (0, 0, 255) if d.problem else (0, 255, 255)
+        x, y, w, h = d.box_px
+        cv2.rectangle(img, (x, y), (x + w, y + h), colour, 1)
+        cv2.circle(img, tuple(int(v) for v in d.bottom_px), 5, colour, -1)
+        c = view.to_pixels([[d.center[0], d.center[1], view.mat_z]])[0]
+        cv2.drawMarker(img, tuple(int(v) for v in c), (255, 0, 255), cv2.MARKER_CROSS, 16, 2)
+        cv2.putText(img, f"({d.center[0] * 100:.1f},{d.center[1] * 100:.1f})cm w{d.width * 1000:.0f} h{d.height * 1000:.0f}",
+                    (x, max(y - 6, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, colour, 1)
+    return img
+
+
+_KIN = None
+
+
+def _kin():
+    global _KIN
+    if _KIN is None:
+        from dume.kinematics import Kinematics
+
+        _KIN = Kinematics()
+    return _KIN
+
+
+# ---- the grasp ---------------------------------------------------------------------------
+
+@dataclass
+class GraspPlan:
+    pan: float                # deg
+    x: float                  # tip distance in front of the base origin at pan 0, m
+    z_hover: float            # tip-frame heights, m
+    z_grasp: float
+    open: float = 95.0        # gripper, 0-100
+    closed: float = 5.0
+    steps: list = field(default_factory=list)
+
+
+def plan_grasp(det: Detection, kin=None, *, hover: float = 0.07, mat_z: float = MAT_Z) -> GraspPlan:
+    """Gripper straight down over the object's centre, jaws open, down around it, close, lift."""
+    kin = kin or _kin()
+    if det.problem:
+        raise ValueError(f"Cannot pick this: {det.problem}.")
+    ax, ay = sag._pan_axis_xy(kin)
+    # Positive pan swings the tip toward -y on this arm.
+    pan = -math.degrees(math.atan2(det.center[1] - ay, det.center[0] - ax))
+    # Hold it at half height (at most 30 mm up); the gripping pads sit about 10 mm above the
+    # jaw's end, which never comes closer than 3 mm to the mat.
+    jaw_end = mat_z + max(0.003, min(det.height / 2, 0.03) - 0.010)
+    z_grasp = jaw_end + sag.JAW_PAST_TIP
+    x = ax + det.reach
+    for z in (mat_z + hover, z_grasp):
+        if sag.solve_down(kin, x, z) is None:
+            raise ValueError(f"The arm cannot point straight down at {det.reach * 100:.0f} cm reach, {z * 1000:.0f} mm up.")
+    return GraspPlan(pan, x, mat_z + hover, z_grasp)
+
+
+def _pose(kin, plan: GraspPlan, z: float, grip: float, seed=None) -> np.ndarray:
+    q = sag.solve_down(kin, plan.x, z, seed=seed)
+    q[0], q[5] = plan.pan, grip
+    return q
+
+
+def _line(io, kin, plan, z0, z1, grip, *, speed, dt, realtime, seed):
+    q = seed
+    for z in np.linspace(z0, z1, max(2, int(abs(z1 - z0) / (speed * dt)) + 1)):
+        pan0 = q.copy()
+        pan0[0] = 0.0
+        q = _pose(kin, plan, float(z), grip, seed=pan0)
+        io.write_joints(q)
+        if realtime:
+            time.sleep(dt)
+    return q
+
+
+def _grip(io, q, value, *, seconds, dt, realtime):
+    q = q.copy()
+    for g in np.linspace(q[5], value, max(2, int(seconds / dt))):
+        q[5] = g
+        io.write_joints(q)
+        if realtime:
+            time.sleep(dt)
+    return q
+
+
+def run_grasp(io, kin, plan: GraspPlan, start, *, lift_hold_s: float = 2.0, put_back: bool = True,
+              joint_speed_dps: float = 40.0, speed: float = 0.04, dt: float = 0.02, realtime: bool = True,
+              say=lambda s: None) -> np.ndarray:
+    """Carry out ``plan`` from the joints ``start``. Ends hovering over the spot, jaws open if
+    the object was put back, closed on it if not. Returns the last commanded joints."""
+    move = dict(speed_dps=joint_speed_dps, dt=dt, realtime=realtime)
+    line = dict(speed=speed, dt=dt, realtime=realtime)
+    hover_open = _pose(kin, plan, plan.z_hover, plan.open)
+    say("moving over the object")
+    gs.move_slow(io, start, hover_open, **move)
+    say("coming down around it")
+    q = _line(io, kin, plan, plan.z_hover, plan.z_grasp, plan.open, seed=hover_open, **line)
+    say("closing")
+    q = _grip(io, q, plan.closed, seconds=0.8, dt=dt, realtime=realtime)
+    say("lifting")
+    q = _line(io, kin, plan, plan.z_grasp, plan.z_hover, plan.closed, seed=q, **line)
+    for _ in range(int(lift_hold_s / dt)):
+        io.write_joints(q)
+        if realtime:
+            time.sleep(dt)
+    if put_back:
+        say("putting it back")
+        q = _line(io, kin, plan, plan.z_hover, plan.z_grasp, plan.closed, seed=q, **line)
+        q = _grip(io, q, plan.open, seconds=0.6, dt=dt, realtime=realtime)
+        q = _line(io, kin, plan, plan.z_grasp, plan.z_hover, plan.open, seed=q, **line)
+    return q
+
+
+def run_release(io, kin, plan: GraspPlan, start, *, speed: float = 0.04, dt: float = 0.02,
+                realtime: bool = True) -> np.ndarray:
+    """Lower a held object back to the mat, let go, and rise to the hover height."""
+    line = dict(speed=speed, dt=dt, realtime=realtime)
+    q = _line(io, kin, plan, plan.z_hover, plan.z_grasp, plan.closed, seed=np.asarray(start, float), **line)
+    q = _grip(io, q, plan.open, seconds=0.6, dt=dt, realtime=realtime)
+    return _line(io, kin, plan, plan.z_grasp, plan.z_hover, plan.open, seed=q, **line)

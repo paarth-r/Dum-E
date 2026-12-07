@@ -809,6 +809,89 @@ def cmd_camera(args) -> int:
     return 0
 
 
+def cmd_pick(args) -> int:
+    """Look at the mat, find an object standing on it, and pick it up.
+
+    The arm lifts out of the camera's view, one frame is searched for anything that does not
+    look like the mat, and the nearest object that fits the jaws is grasped from above, lifted,
+    and (unless ``--keep``) put back. ``--look`` stops after reporting what it sees. The
+    annotated picture is saved to ``~/.dume/camera/``. Ctrl-C stops in place.
+    """
+    import cv2
+
+    from dume import camera, intrinsics, pick, sag
+    from dume import gravity_sweep as gs
+    from dume.service import DumeArm
+
+    intr = intrinsics.Intrinsics.load()
+    if intr is None:
+        print("No lens calibration (~/.dume/camera_intrinsics.json). Run `dume camera calibrate` first.",
+              file=sys.stderr)
+        return 2
+    view = pick.MatView(intr, pick.CameraPose.load())
+    cfg = ControllerConfig()
+    move = dict(speed_dps=args.speed, dt=cfg.dt, realtime=True)
+    with DumeArm(config=cfg) as arm, camera.Camera(exposure=args.exposure) as cam:
+        io, kin = arm.arm, arm.kin
+        if not io.is_calibrated():
+            print("Arm is not calibrated. Run `dume calibrate` first.", file=sys.stderr)
+            return 2
+        q = io.read_joints()
+        resting = sag.is_resting(q)
+        if not resting and not gs.segment_ok(kin, q, gs.READY):
+            print(f"No safe straight path from the current pose {np.round(q, 1)} to READY. "
+                  "Fold the arm to zero first (q in `dume run`).", file=sys.stderr)
+            return 2
+        try:
+            gs.move_slow(io, q, gs.READY, **move)
+            gs.move_slow(io, gs.READY, pick.LOOK_POSE, **move)
+            at = pick.LOOK_POSE
+            time.sleep(0.4)
+            frame = cam.settle(15)
+            found = pick.detect(frame.image, view)
+            out = Path.home() / ".dume" / "camera" / time.strftime("pick-%Y%m%d-%H%M%S.jpg")
+            out.parent.mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(str(out), pick.annotate(frame.image, view, found))
+            print(f"Saw {len(found)} object(s). Picture: {out}")
+            for d in found:
+                print(f"  at x {d.center[0] * 100:5.1f} cm, y {d.center[1] * 100:+5.1f} cm: about "
+                      f"{d.width * 1000:.0f} mm wide, {d.height * 1000:.0f} mm tall"
+                      + (f"  [{d.problem}]" if d.problem else ""))
+            target = next((d for d in found if not d.problem), None)
+            code = 0
+            if args.look:
+                pass
+            elif target is None:
+                print("Nothing here I can pick up.")
+                code = 1
+            else:
+                plan = pick.plan_grasp(target, kin)
+                print(f"Picking the one at x {target.center[0] * 100:.1f} cm, y {target.center[1] * 100:+.1f} cm "
+                      f"(pan {plan.pan:+.0f} deg, jaw end {(plan.z_grasp - sag.JAW_PAST_TIP - pick.MAT_Z) * 1000:.0f} mm "
+                      "above the mat).")
+                if not args.yes:
+                    input("Press Enter to go (Ctrl-C to cancel)... ")
+                at = pick.run_grasp(io, kin, plan, at, put_back=not args.keep, dt=cfg.dt,
+                                    say=lambda s: print("  " + s))
+            if args.keep and target is not None and not args.look:
+                print("Holding it. The arm stays up with torque on until you press Enter, then lowers and lets go.")
+                input()
+                plan_q = pick.run_release(io, kin, plan, at, dt=cfg.dt)
+                at = plan_q
+            look = pick.LOOK_POSE.copy()
+            look[5] = at[5]
+            gs.move_slow(io, at, look, **move)
+            gs.move_slow(io, look, gs.READY, **move)
+            gs.move_slow(io, gs.READY, sag.REST_POSE, **move)
+        except KeyboardInterrupt:
+            print("\nStopped; the arm is holding where it is until this exits.")
+            return 1
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+    return code
+
+
 def _camera_board(args) -> int:
     from dume import intrinsics
 
@@ -990,6 +1073,13 @@ def build_parser() -> argparse.ArgumentParser:
     pcam.add_argument("--joints", action="store_true", help="also connect the arm and save its joints with the frame")
     pcam.add_argument("--no-fps", action="store_true", help="skip the 2 s frame-rate measurement")
 
+    ppk = sub.add_parser("pick", help="look at the mat and pick up an object standing on it")
+    ppk.add_argument("--look", action="store_true", help="only look: report what is seen, save the picture")
+    ppk.add_argument("--keep", action="store_true", help="hold the object up until Enter, then put it down")
+    ppk.add_argument("--yes", action="store_true", help="skip the press-Enter before grasping")
+    ppk.add_argument("--exposure", type=float, default=None, help="manual camera exposure (default: auto)")
+    ppk.add_argument("--speed", type=float, default=40.0, help="joint speed between poses, deg/s")
+
     sub.add_parser("shell", help="load once, then run commands at a dume> prompt (also: bare `dume`)")
 
     psim = sub.add_parser("sim", help="interactive PyBullet sim, Xbox-driven")
@@ -1001,7 +1091,7 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-_HARDWARE_COMMANDS = {"save-pose", "run", "record", "goto", "feel", "gravity-sweep", "sag-probe"}
+_HARDWARE_COMMANDS = {"save-pose", "run", "record", "goto", "feel", "gravity-sweep", "sag-probe", "pick"}
 
 
 def _preload() -> None:
@@ -1021,6 +1111,7 @@ Commands (same flags as on the command line; `<command> -h` for details):
   gravity-sweep | sag-probe                          calibration runs
   camera [--joints] [--exposure N]                    check the camera, save a frame
   camera board | camera calibrate --square-mm N       print the target, solve the lens
+  pick [--look] [--keep]                              see an object on the mat and pick it up
   help, exit (or Ctrl-D)"""
 
 
@@ -1090,6 +1181,7 @@ _COMMANDS = {
     "gravity-sweep": cmd_gravity_sweep,
     "sag-probe": cmd_sag_probe,
     "camera": cmd_camera,
+    "pick": cmd_pick,
     "shell": cmd_shell,
 }
 
