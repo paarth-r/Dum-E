@@ -37,6 +37,13 @@ args=(
 # Python packages added after the image was built (FastSAM: `uv pip install --target ~/extra ...`
 # inside the container), until they are baked into the image.
 [ -d "$HOME/.cache/dume-home/extra" ] && args+=(-e PYTHONPATH="/work/src:$HOME/extra" -e YOLO_VERBOSE=False -e YOLO_CONFIG_DIR="$HOME/.yolo")
+# The remote segmenter (~/.dume/segmenter.json) is named by its .local name, which the
+# container cannot look up itself: resolve it here and hand the address in.
+SEG_HOST="$(sed -n 's|.*"url"[^/]*//\([^:/"]*\).*|\1|p' "$HOME/.dume/segmenter.json" 2>/dev/null)"
+case "$SEG_HOST" in *.local)
+    SEG_IP="$(avahi-resolve -4 -n "$SEG_HOST" 2>/dev/null | awk '{print $2}')"
+    [ -n "$SEG_IP" ] && args+=(--add-host "$SEG_HOST:$SEG_IP") ;;
+esac
 [ -t 0 ] && [ -t 1 ] && args+=(-it)
 
 # The arm: the stable by-id symlink if present, else any ttyACM. Shown inside as /dev/ttyACM0,
