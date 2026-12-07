@@ -933,12 +933,14 @@ def cmd_cleanup(args) -> int:
     the box, let go, straight on to the next. It goes back to the middle pose to look again
     only when the jaws closed on nothing or the list is finished (a last look confirms the mat
     is clear). Stops when nothing reachable is left, when the same spot has come up empty
-    three times, or after ``--max`` objects; then folds to zero. Ctrl-C stops in place.
+    three times, or after ``--max`` objects. It then folds to zero and waits with the arm
+    powered: c runs another round, q quits. Ctrl-C stops in place.
     """
     import cv2
 
     from dume import camera, dashboard, intrinsics, pick, sag, segment
     from dume import gravity_sweep as gs
+    from dume.macros import RawKeys
     from dume.poses import DEFAULT_JOINT_STORE, JointPoseStore
     from dume.service import DumeArm
 
@@ -976,57 +978,72 @@ def cmd_cleanup(args) -> int:
             return 2
         at = io.read_joints()
         look = pick.look_pose(getattr(io, "joint_trim", None))
-        tried: list = []
-        moved = 0
+        total = 0
         try:
-            # One look from the middle pose lists everything; the arm then works through the list,
-            # going straight from the box to the next object. It only goes back to the middle pose
-            # to look again when a grasp came up empty or the list has run out.
-            queue: list = []
-            while moved < args.max:
-                if not queue:
-                    look[5] = at[5]
-                    gs.move_slow(io, at, look, **move)
-                    at = look.copy()
-                    image = look_now()
-                    found = pick.see(image, view, seg)
-                    out = Path.home() / ".dume" / "camera" / time.strftime("cleanup-%Y%m%d-%H%M%S.jpg")
-                    out.parent.mkdir(parents=True, exist_ok=True)
-                    cv2.imwrite(str(out), pick.annotate(image, view, found))
-                    for d in found:
-                        if d.problem or sum(np.linalg.norm(d.center - t) < 0.02 for t in tried) >= 3:
+            with RawKeys() as keys:
+                while True:
+                    tried: list = []
+                    moved = 0
+                    # One look from the middle pose lists everything; the arm then works through the list,
+                    # going straight from the box to the next object. It only goes back to the middle pose
+                    # to look again when a grasp came up empty or the list has run out.
+                    queue: list = []
+                    while moved < args.max:
+                        if not queue:
+                            look[5] = at[5]
+                            gs.move_slow(io, at, look, **move)
+                            at = look.copy()
+                            image = look_now()
+                            found = pick.see(image, view, seg)
+                            out = Path.home() / ".dume" / "camera" / time.strftime("cleanup-%Y%m%d-%H%M%S.jpg")
+                            out.parent.mkdir(parents=True, exist_ok=True)
+                            cv2.imwrite(str(out), pick.annotate(image, view, found))
+                            for d in found:
+                                if d.problem or sum(np.linalg.norm(d.center - t) < 0.02 for t in tried) >= 3:
+                                    continue
+                                try:
+                                    queue.append((d, pick.plan_grasp(d, kin)))
+                                except ValueError:
+                                    continue
+                            if not queue:
+                                print(f"Nothing left that I can pick up ({len(found)} thing(s) still in view)." if found
+                                      else "The mat is clear.")
+                                break
+                            print(f"Looked: {len(queue)} object(s) to pick up.")
+                        target, plan = queue.pop(0)
+                        tried.append(target.center)
+                        print(f"[{moved + 1}] object at x {target.center[0] * 100:.1f} cm, y {target.center[1] * 100:+.1f} cm, "
+                              f"about {target.width * 1000:.0f} mm wide ({len(queue)} more on the list)")
+                        say = lambda s: print("    " + s)  # noqa: E731
+                        fast = dict(joint_speed_dps=args.speed, speed=0.15 * args.speed / 135.0, dt=cfg.dt, say=say)
+                        at = pick.run_grasp(io, kin, plan, at, put_back=False, lift_hold_s=0.15, **fast)
+                        if not plan.held:
+                            print("    nothing in the jaws; going back to look again")
+                            queue.clear()  # the picture is stale: something moved, or the aim was off
                             continue
-                        try:
-                            queue.append((d, pick.plan_grasp(d, kin)))
-                        except ValueError:
-                            continue
-                    if not queue:
-                        print(f"Nothing left that I can pick up ({len(found)} thing(s) still in view)." if found
-                              else "The mat is clear.")
+                        at = pick.run_carry_and_drop(io, kin, plan, at, drop_q, lower=args.lower_mm / 1000.0, **fast)
+                        moved += 1
+                    total += moved
+                    print(f"Moved {moved} object(s) to the box this round, {total} in all.")
+                    # Fold down but stay powered, and wait: c runs another round, q quits.
+                    gs.move_slow(io, at, np.r_[gs.READY[:5], at[5]], **move)
+                    gs.move_slow(io, np.r_[gs.READY[:5], at[5]], sag.REST_POSE, **move)
+                    at = sag.REST_POSE.copy()
+                    if not sys.stdin.isatty():
+                        break  # nobody to press a key (run from a script): one round only
+                    print("Waiting, arm powered. Press c to clean up again, q to quit.", flush=True)
+                    key = None
+                    while key not in ("c", "C", "q", "Q"):
+                        key = keys.get()
+                        time.sleep(0.05)
+                    if key in ("q", "Q"):
                         break
-                    print(f"Looked: {len(queue)} object(s) to pick up.")
-                target, plan = queue.pop(0)
-                tried.append(target.center)
-                print(f"[{moved + 1}] object at x {target.center[0] * 100:.1f} cm, y {target.center[1] * 100:+.1f} cm, "
-                      f"about {target.width * 1000:.0f} mm wide ({len(queue)} more on the list)")
-                say = lambda s: print("    " + s)  # noqa: E731
-                fast = dict(joint_speed_dps=args.speed, speed=0.15 * args.speed / 135.0, dt=cfg.dt, say=say)
-                at = pick.run_grasp(io, kin, plan, at, put_back=False, lift_hold_s=0.15, **fast)
-                if not plan.held:
-                    print("    nothing in the jaws; going back to look again")
-                    queue.clear()  # the picture is stale: something moved, or the aim was off
-                    continue
-                at = pick.run_carry_and_drop(io, kin, plan, at, drop_q, lower=args.lower_mm / 1000.0, **fast)
-                moved += 1
-            gs.move_slow(io, at, np.r_[gs.READY[:5], at[5]], **move)
-            gs.move_slow(io, np.r_[gs.READY[:5], at[5]], sag.REST_POSE, **move)
         except KeyboardInterrupt:
             print("\nStopped; the arm is holding where it is until this exits.")
             return 1
         except ValueError as exc:
             print(exc, file=sys.stderr)
             return 1
-    print(f"Moved {moved} object(s) to the box.")
     return 0
 
 

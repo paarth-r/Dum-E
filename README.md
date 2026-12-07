@@ -312,7 +312,8 @@ The arm does not lift until the jaws have stopped closing, and where they stoppe
 anything is held: jaws that shut all the way grasped nothing, so nothing is carried to the box
 and the arm goes back to the middle pose to look again. It also looks again when the list is
 finished, to confirm the mat is clear. It stops when nothing reachable is left, when the same
-spot has come up empty three times, or after `--max` objects, then folds to zero. Each look is
+spot has come up empty three times, or after `--max` objects. Then it folds to zero and
+waits with the arm powered: press `c` to clean up again, `q` to quit. Each look is
 saved as `~/.dume/camera/cleanup-<time>.jpg`.
 
 ## Camera dashboard (`dume dashboard`)

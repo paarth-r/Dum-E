@@ -451,7 +451,7 @@ def run_grasp(io, kin, plan: GraspPlan, start, *, lift_hold_s: float = 2.0, put_
     q, plan.grip_at, plan.grip_load = close_until_stopped(io, q, plan.closed, dt=dt, realtime=realtime)
     plan.held = plan.grip_at > plan.closed + HELD_MARGIN
     if not plan.held:
-        say(f"the jaws shut all the way (at {plan.grip_at:.0f}): nothing grasped")
+        say(f"the jaws shut all the way (at {plan.grip_at:.0f}, load {plan.grip_load:.0f}): nothing grasped")
         q = _grip(io, q, plan.open, seconds=0.3, dt=dt, realtime=realtime)
         return _line(io, kin, plan, plan.z_grasp, plan.z_hover, plan.open, seed=q, **line)
     say(f"holding something (jaws stopped at {plan.grip_at:.0f}, load {plan.grip_load:.0f}); lifting")
