@@ -17,11 +17,11 @@ name = sys.argv[1] if len(sys.argv) > 1 else "sauron.local"
 
 
 def addresses():
-    route = subprocess.run(["ip", "-4", "route", "get", "1.1.1.1"], capture_output=True, text=True).stdout.split()
+    run = lambda *cmd: subprocess.check_output(cmd, universal_newlines=True)  # noqa: E731 (Python 3.6 on the Jetson)
+    route = run("ip", "-4", "route", "get", "1.1.1.1").split()
     dev, v4 = route[route.index("dev") + 1], route[route.index("src") + 1]
     out = [v4]
-    lines = subprocess.run(["ip", "-6", "-o", "addr", "show", "dev", dev, "scope", "global"],
-                           capture_output=True, text=True).stdout.splitlines()
+    lines = run("ip", "-6", "-o", "addr", "show", "dev", dev, "scope", "global").splitlines()
     # Prefer the stable address over the rotating "temporary" privacy one.
     for line in sorted(lines, key=lambda s: "temporary" in s):
         out.append(line.split()[3].split("/")[0])
