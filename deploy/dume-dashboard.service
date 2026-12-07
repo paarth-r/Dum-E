@@ -1,0 +1,17 @@
+[Unit]
+Description=Dum-E camera dashboard (http://sauron.local/camA)
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+User=sauron
+Environment=DUME_NO_ARM=1
+# Port 80 on the outside, 8000 inside: the page runs as an ordinary user.
+ExecStartPre=+/bin/sh -c '/sbin/iptables -t nat -C PREROUTING -p tcp --dport 80 -j REDIRECT --to-ports 8000 2>/dev/null || /sbin/iptables -t nat -A PREROUTING -p tcp --dport 80 -j REDIRECT --to-ports 8000'
+ExecStart=/home/sauron/Dum-E/docker/dume dashboard --port 8000
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import os
 import shutil
 import subprocess
 import sys
@@ -820,7 +821,7 @@ def cmd_pick(args) -> int:
     """
     import cv2
 
-    from dume import camera, intrinsics, pick, sag
+    from dume import camera, dashboard, intrinsics, pick, sag
     from dume import gravity_sweep as gs
     from dume.service import DumeArm
 
@@ -832,7 +833,24 @@ def cmd_pick(args) -> int:
     view = pick.MatView(intr, pick.CameraPose.load())
     cfg = ControllerConfig()
     move = dict(speed_dps=args.speed, dt=cfg.dt, realtime=True)
-    with DumeArm(config=cfg) as arm, camera.Camera(exposure=args.exposure) as cam:
+    # A running dashboard owns the camera; look through it. Otherwise open the camera here.
+    shared = dashboard.fetch_frame() is not None
+    with contextlib.ExitStack() as stack:
+        arm = stack.enter_context(DumeArm(config=cfg))
+        if shared:
+            print("Looking through the running dashboard's camera.")
+
+            def look_now():
+                time.sleep(0.6)  # let a frame taken after the arm stopped arrive
+                image = dashboard.fetch_frame()
+                if image is None:
+                    raise ValueError("The dashboard stopped answering.")
+                return image
+        else:
+            cam = stack.enter_context(camera.Camera(exposure=args.exposure))
+
+            def look_now():
+                return cam.settle(15).image
         io, kin = arm.arm, arm.kin
         if not io.is_calibrated():
             print("Arm is not calibrated. Run `dume calibrate` first.", file=sys.stderr)
@@ -850,11 +868,11 @@ def cmd_pick(args) -> int:
             gs.move_slow(io, gs.READY, look, **move)
             at = look
             time.sleep(0.4)
-            frame = cam.settle(15)
-            found = pick.detect(frame.image, view)
+            image = look_now()
+            found = pick.detect(image, view)
             out = Path.home() / ".dume" / "camera" / time.strftime("pick-%Y%m%d-%H%M%S.jpg")
             out.parent.mkdir(parents=True, exist_ok=True)
-            cv2.imwrite(str(out), pick.annotate(frame.image, view, found))
+            cv2.imwrite(str(out), pick.annotate(image, view, found))
             print(f"Saw {len(found)} object(s). Picture: {out}")
             for d in found:
                 print(f"  at x {d.center[0] * 100:5.1f} cm, y {d.center[1] * 100:+5.1f} cm: about "
@@ -893,6 +911,28 @@ def cmd_pick(args) -> int:
             print(exc, file=sys.stderr)
             return 1
     return code
+
+
+def cmd_dashboard(args) -> int:
+    """Serve the live camera page (http://<this machine>:<port>/camA) until Ctrl-C."""
+    from dume import dashboard
+
+    try:
+        feed, cam = dashboard.camera_feed("camA", args.device, args.exposure)
+    except RuntimeError as exc:
+        print(f"Camera error: {exc}", file=sys.stderr)
+        return 2
+    feed.start()
+    server = dashboard.serve({"camA": feed}, port=args.port)
+    print(f"Camera page: http://{os.uname().nodename}.local:{args.port}/camA   (Ctrl-C to stop)", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        feed.stop()
+        cam.close()
+    return 0
 
 
 def _camera_board(args) -> int:
@@ -1083,6 +1123,11 @@ def build_parser() -> argparse.ArgumentParser:
     ppk.add_argument("--exposure", type=float, default=None, help="manual camera exposure (default: auto)")
     ppk.add_argument("--speed", type=float, default=40.0, help="joint speed between poses, deg/s")
 
+    pdb = sub.add_parser("dashboard", help="serve a live camera page with detected objects drawn on it")
+    pdb.add_argument("--port", type=int, default=8000, help="port to serve on (default 8000)")
+    pdb.add_argument("--device", help="camera device path (default: the first /dev/v4l/by-id camera)")
+    pdb.add_argument("--exposure", type=float, default=None, help="manual camera exposure (default: auto)")
+
     sub.add_parser("shell", help="load once, then run commands at a dume> prompt (also: bare `dume`)")
 
     psim = sub.add_parser("sim", help="interactive PyBullet sim, Xbox-driven")
@@ -1115,6 +1160,7 @@ Commands (same flags as on the command line; `<command> -h` for details):
   camera [--joints] [--exposure N]                    check the camera, save a frame
   camera board | camera calibrate --square-mm N       print the target, solve the lens
   pick [--look] [--keep]                              see an object on the mat and pick it up
+  dashboard [--port N]                                live camera page with detections drawn on it
   help, exit (or Ctrl-D)"""
 
 
@@ -1185,6 +1231,7 @@ _COMMANDS = {
     "sag-probe": cmd_sag_probe,
     "camera": cmd_camera,
     "pick": cmd_pick,
+    "dashboard": cmd_dashboard,
     "shell": cmd_shell,
 }
 

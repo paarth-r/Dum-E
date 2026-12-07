@@ -296,6 +296,23 @@ workspace is the strip of mat the gripper reaches pointing down and the camera s
 (x 11.5 to 28.5 cm, y -4.5 to +5 cm); objects wider than 55 mm are refused; two objects one
 behind the other merge into one; the jaws always open across the line from base to object.
 
+## Camera dashboard (`dume dashboard`)
+
+A live page of what the camera sees, with the workspace outline and every object `dume pick`
+would find drawn on it (bottom-centre dot, estimated centre, size), plus a table of positions.
+
+```bash
+dume dashboard                    # http://<machine>.local:8000/camA until Ctrl-C
+sudo deploy/install-dashboard.sh  # on the Jetson: runs it at boot, at http://sauron.local/camA
+```
+
+The installer adds two services: the dashboard itself (port 80 is redirected to 8000 so it
+runs as an ordinary user) and an mDNS alias so the machine also answers to `sauron.local`.
+The dashboard owns the camera while it runs; `dume pick` notices and looks through it
+(`/camA/frame.jpg`), and `dume camera` will fail until it is stopped
+(`sudo systemctl stop dume-dashboard`). The arm itself counts as an object when it is in view.
+Other paths: `/camA/stream.mjpg` (the annotated video), `/camA/state.json` (the numbers).
+
 ## Simulation (`dume sim`)
 
 A PyBullet harness that runs the exact control stack over a kinematic arm — no hardware needed.

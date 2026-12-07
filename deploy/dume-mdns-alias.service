@@ -1,0 +1,14 @@
+[Unit]
+Description=Answer to sauron.local as well as the machine's own name
+After=avahi-daemon.service network-online.target
+Wants=network-online.target
+Requires=avahi-daemon.service
+
+[Service]
+# Publishes the address of the interface that has the default route.
+ExecStart=/bin/sh -c 'exec /usr/bin/avahi-publish -a -R sauron.local "$(ip -4 route get 1.1.1.1 | sed -n "s/.* src \\([0-9.]*\\).*/\\1/p")"'
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
