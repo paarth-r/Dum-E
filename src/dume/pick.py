@@ -393,7 +393,7 @@ def _grip(io, q, value, *, seconds, dt, realtime):
 
 
 def run_grasp(io, kin, plan: GraspPlan, start, *, lift_hold_s: float = 2.0, put_back: bool = True,
-              joint_speed_dps: float = 40.0, speed: float = 0.04, dt: float = 0.02, realtime: bool = True,
+              joint_speed_dps: float = 90.0, speed: float = 0.10, dt: float = 0.02, realtime: bool = True,
               say=lambda s: None) -> np.ndarray:
     """Carry out ``plan`` from the joints ``start``. Ends hovering over the spot, jaws open if
     the object was put back, closed on it if not. Returns the last commanded joints."""
@@ -405,7 +405,7 @@ def run_grasp(io, kin, plan: GraspPlan, start, *, lift_hold_s: float = 2.0, put_
     say("coming down around it")
     q = _line(io, kin, plan, plan.z_hover, plan.z_grasp, plan.open, seed=hover_open, **line)
     say("closing")
-    q = _grip(io, q, plan.closed, seconds=0.8, dt=dt, realtime=realtime)
+    q = _grip(io, q, plan.closed, seconds=0.5, dt=dt, realtime=realtime)
     say("lifting")
     q = _line(io, kin, plan, plan.z_grasp, plan.z_hover, plan.closed, seed=q, **line)
     for _ in range(int(lift_hold_s / dt)):
@@ -415,17 +415,17 @@ def run_grasp(io, kin, plan: GraspPlan, start, *, lift_hold_s: float = 2.0, put_
     if put_back:
         say("putting it back")
         q = _line(io, kin, plan, plan.z_hover, plan.z_grasp, plan.closed, seed=q, **line)
-        q = _grip(io, q, plan.open, seconds=0.6, dt=dt, realtime=realtime)
+        q = _grip(io, q, plan.open, seconds=0.3, dt=dt, realtime=realtime)
         q = _line(io, kin, plan, plan.z_grasp, plan.z_hover, plan.open, seed=q, **line)
     return q
 
 
-def run_release(io, kin, plan: GraspPlan, start, *, speed: float = 0.04, dt: float = 0.02,
+def run_release(io, kin, plan: GraspPlan, start, *, speed: float = 0.10, dt: float = 0.02,
                 realtime: bool = True) -> np.ndarray:
     """Lower a held object back to the mat, let go, and rise to the hover height."""
     line = dict(speed=speed, dt=dt, realtime=realtime)
     q = _line(io, kin, plan, plan.z_hover, plan.z_grasp, plan.closed, seed=np.asarray(start, float), **line)
-    q = _grip(io, q, plan.open, seconds=0.6, dt=dt, realtime=realtime)
+    q = _grip(io, q, plan.open, seconds=0.3, dt=dt, realtime=realtime)
     return _line(io, kin, plan, plan.z_grasp, plan.z_hover, plan.open, seed=q, **line)
 
 
@@ -441,7 +441,7 @@ def see(image, view: MatView, segmenter=None) -> list[Detection]:
 
 
 def run_carry_and_drop(io, kin, plan: GraspPlan, start, drop_q, *, lower: float = 0.04, carry_z: float = 0.12,
-                       joint_speed_dps: float = 40.0, speed: float = 0.04, dt: float = 0.02,
+                       joint_speed_dps: float = 90.0, speed: float = 0.10, dt: float = 0.02,
                        realtime: bool = True, say=lambda s: None) -> np.ndarray:
     """Carry a held object from above the pick spot to the saved ``drop_q`` pose, lower it
     ``lower`` metres straight down (as far as the arm can), let go, and come back up.
@@ -486,7 +486,7 @@ def run_carry_and_drop(io, kin, plan: GraspPlan, start, drop_q, *, lower: float 
         if realtime:
             time.sleep(dt)
     say("letting go")
-    q = _grip(io, q, plan.open, seconds=0.6, dt=dt, realtime=realtime)
+    q = _grip(io, q, plan.open, seconds=0.3, dt=dt, realtime=realtime)
     for nxt in reversed(path[:-1]):
         q = np.r_[nxt[:5], plan.open]
         io.write_joints(q)

@@ -900,7 +900,8 @@ def cmd_pick(args) -> int:
                       "above the mat).")
                 if not args.yes:
                     input("Press Enter to go (Ctrl-C to cancel)... ")
-                at = pick.run_grasp(io, kin, plan, at, put_back=not args.keep, dt=cfg.dt,
+                at = pick.run_grasp(io, kin, plan, at, put_back=not args.keep, dt=cfg.dt, lift_hold_s=1.0,
+                                    joint_speed_dps=args.speed, speed=0.10 * args.speed / 90.0,
                                     say=lambda s: print("  " + s))
             if args.keep and target is not None and not args.look:
                 print("Holding it. The arm stays up with torque on until you press Enter, then lowers and lets go.")
@@ -1000,9 +1001,9 @@ def cmd_cleanup(args) -> int:
                 print(f"[{moved + 1}] object at x {target.center[0] * 100:.1f} cm, y {target.center[1] * 100:+.1f} cm, "
                       f"about {target.width * 1000:.0f} mm wide ({len(left)} other(s) in view)")
                 say = lambda s: print("    " + s)  # noqa: E731
-                at = pick.run_grasp(io, kin, plan, at, put_back=False, lift_hold_s=0.3, dt=cfg.dt, say=say)
-                at = pick.run_carry_and_drop(io, kin, plan, at, drop_q, lower=args.lower_mm / 1000.0,
-                                             dt=cfg.dt, say=say)
+                fast = dict(joint_speed_dps=args.speed, speed=0.10 * args.speed / 90.0, dt=cfg.dt, say=say)
+                at = pick.run_grasp(io, kin, plan, at, put_back=False, lift_hold_s=0.15, **fast)
+                at = pick.run_carry_and_drop(io, kin, plan, at, drop_q, lower=args.lower_mm / 1000.0, **fast)
                 moved += 1
             gs.move_slow(io, at, np.r_[gs.READY[:5], at[5]], **move)
             gs.move_slow(io, np.r_[gs.READY[:5], at[5]], sag.REST_POSE, **move)
@@ -1239,13 +1240,15 @@ def build_parser() -> argparse.ArgumentParser:
     ppk.add_argument("--keep", action="store_true", help="hold the object up until Enter, then put it down")
     ppk.add_argument("--yes", action="store_true", help="skip the press-Enter before grasping")
     ppk.add_argument("--exposure", type=float, default=None, help="manual camera exposure (default: auto)")
-    ppk.add_argument("--speed", type=float, default=40.0, help="joint speed between poses, deg/s")
+    ppk.add_argument("--speed", type=float, default=90.0,
+                     help="joint speed, deg/s (default 90); straight-line moves scale with it, 10 cm/s at 90")
 
     pcl = sub.add_parser("cleanup", help="pick up every reachable object on the mat and drop it in the box")
     pcl.add_argument("--drop-pose", default="drop", help="saved pose above the box (default: drop)")
     pcl.add_argument("--lower-mm", type=float, default=40.0, help="how far to lower into the box before letting go")
     pcl.add_argument("--max", type=int, default=10, help="stop after this many objects (default 10)")
-    pcl.add_argument("--speed", type=float, default=40.0, help="joint speed between poses, deg/s")
+    pcl.add_argument("--speed", type=float, default=90.0,
+                     help="joint speed, deg/s (default 90); straight-line moves scale with it, 10 cm/s at 90")
 
     pdb = sub.add_parser("dashboard", help="serve a live camera page with detected objects drawn on it")
     pdb.add_argument("--port", type=int, default=8000, help="port to serve on (default 8000)")
