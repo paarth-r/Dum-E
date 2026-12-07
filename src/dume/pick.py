@@ -43,11 +43,11 @@ def look_pose(joint_trim=None) -> np.ndarray:
 # Where objects are looked for: the part of the mat the gripper can reach. The tip reaches
 # 8.5 to 20.5 cm from the pan axis pointing straight down (hovering lower when close in), and out to 34.5 cm by leaning the
 # gripper forward (down to 50 degrees from level), so the reachable floor is a ring segment
-# around the pan axis. It is cut off at the mat's stitched edge on the right, and on the left
-# and near the base where the desk is not clear mat.
+# around the pan axis. It is cut off at the mat's stitched edge on the right; on the left it
+# runs as far as the arm reaches (Paarth lifted the keep-clear-of-the-monitor rule 2026-12-06).
 REACH = (0.085, 0.345)        # metres from the pan axis, for the tip
 PITCHES = (90.0, 80.0, 70.0, 60.0, 50.0)   # gripper tilts tried, steepest first (90 = straight down)
-WORKSPACE = dict(x=(0.07, 0.42), y=(-0.048, 0.16), swing_deg=80.0)
+WORKSPACE = dict(x=(0.0, 0.42), y=(-0.048, 0.32), swing_deg=100.0)
 
 
 def _clip(poly, inside, cross):
@@ -393,7 +393,7 @@ def _grip(io, q, value, *, seconds, dt, realtime):
 
 
 def run_grasp(io, kin, plan: GraspPlan, start, *, lift_hold_s: float = 2.0, put_back: bool = True,
-              joint_speed_dps: float = 90.0, speed: float = 0.10, dt: float = 0.02, realtime: bool = True,
+              joint_speed_dps: float = 135.0, speed: float = 0.15, dt: float = 0.02, realtime: bool = True,
               say=lambda s: None) -> np.ndarray:
     """Carry out ``plan`` from the joints ``start``. Ends hovering over the spot, jaws open if
     the object was put back, closed on it if not. Returns the last commanded joints."""
@@ -420,7 +420,7 @@ def run_grasp(io, kin, plan: GraspPlan, start, *, lift_hold_s: float = 2.0, put_
     return q
 
 
-def run_release(io, kin, plan: GraspPlan, start, *, speed: float = 0.10, dt: float = 0.02,
+def run_release(io, kin, plan: GraspPlan, start, *, speed: float = 0.15, dt: float = 0.02,
                 realtime: bool = True) -> np.ndarray:
     """Lower a held object back to the mat, let go, and rise to the hover height."""
     line = dict(speed=speed, dt=dt, realtime=realtime)
@@ -441,7 +441,7 @@ def see(image, view: MatView, segmenter=None) -> list[Detection]:
 
 
 def run_carry_and_drop(io, kin, plan: GraspPlan, start, drop_q, *, lower: float = 0.04, carry_z: float = 0.12,
-                       joint_speed_dps: float = 90.0, speed: float = 0.10, dt: float = 0.02,
+                       joint_speed_dps: float = 135.0, speed: float = 0.15, dt: float = 0.02,
                        realtime: bool = True, say=lambda s: None) -> np.ndarray:
     """Carry a held object from above the pick spot to the saved ``drop_q`` pose, lower it
     ``lower`` metres straight down (as far as the arm can), let go, and come back up.
