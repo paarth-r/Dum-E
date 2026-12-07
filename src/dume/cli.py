@@ -856,16 +856,12 @@ def cmd_pick(args) -> int:
             print("Arm is not calibrated. Run `dume calibrate` first.", file=sys.stderr)
             return 2
         q = io.read_joints()
-        resting = sag.is_resting(q)
-        if not resting and not gs.segment_ok(kin, q, gs.READY):
-            print(f"No safe straight path from the current pose {np.round(q, 1)} to READY. "
-                  "Fold the arm to zero first (q in `dume run`).", file=sys.stderr)
-            return 2
         try:
+            # From wherever the arm is, straight to the middle pose: no need to start folded.
             look = pick.look_pose(getattr(io, "joint_trim", None))
+            look[5] = q[5]
             print("Moving to the calibration middle pose to look.")
-            gs.move_slow(io, q, gs.READY, **move)
-            gs.move_slow(io, gs.READY, look, **move)
+            gs.move_slow(io, q, look, **move)
             at = look
             time.sleep(0.4)
             image = look_now()
@@ -878,7 +874,16 @@ def cmd_pick(args) -> int:
                 print(f"  at x {d.center[0] * 100:5.1f} cm, y {d.center[1] * 100:+5.1f} cm: about "
                       f"{d.width * 1000:.0f} mm wide, {d.height * 1000:.0f} mm tall"
                       + (f"  [{d.problem}]" if d.problem else ""))
-            target = next((d for d in found if not d.problem), None)
+            # The nearest object the arm can actually get its jaws around.
+            target = plan = None
+            for d in found:
+                if d.problem:
+                    continue
+                try:
+                    target, plan = d, pick.plan_grasp(d, kin)
+                    break
+                except ValueError as exc:
+                    print(f"  skipping the one at x {d.center[0] * 100:.1f} cm: {exc}")
             code = 0
             if args.look:
                 pass
@@ -886,7 +891,6 @@ def cmd_pick(args) -> int:
                 print("Nothing here I can pick up.")
                 code = 1
             else:
-                plan = pick.plan_grasp(target, kin)
                 print(f"Picking the one at x {target.center[0] * 100:.1f} cm, y {target.center[1] * 100:+.1f} cm "
                       f"(pan {plan.pan:+.0f} deg, jaw end {(plan.z_grasp - sag.JAW_PAST_TIP - pick.MAT_Z) * 1000:.0f} mm "
                       "above the mat).")

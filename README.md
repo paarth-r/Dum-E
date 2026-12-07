@@ -281,7 +281,7 @@ dume pick            # ... then grasp the nearest object that fits, lift it, put
 dume pick --keep     # hold it up until Enter
 ```
 
-The arm first goes to the pose calibration starts from (every joint at the middle of its
+From wherever it is, the arm first goes to the pose calibration starts from (every joint at the middle of its
 range: straight out in front, above everything the camera sees), then one frame is searched for anything that does
 not look like the mat (the mat's shading is modelled as a smooth surface, so uneven light is
 not an object). An object's bottom centre in the picture is where it meets the mat, and a
