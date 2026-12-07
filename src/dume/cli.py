@@ -821,7 +821,7 @@ def cmd_pick(args) -> int:
     """
     import cv2
 
-    from dume import camera, dashboard, intrinsics, pick, sag
+    from dume import camera, dashboard, intrinsics, pick, sag, segment
     from dume import gravity_sweep as gs
     from dume.service import DumeArm
 
@@ -865,7 +865,11 @@ def cmd_pick(args) -> int:
             at = look
             time.sleep(0.4)
             image = look_now()
-            found = pick.detect(image, view)
+            seg = segment.Segmenter()
+            found = pick.see(image, view, seg)
+            print({"remote": f"Outlines from the Mac in {seg.last_ms:.0f} ms.",
+                   "local": f"The Mac's segmenter did not answer; ran the model here in {seg.last_ms / 1000:.1f} s.",
+                   }.get(seg.source, "No segmenter available; using the colour detector."))
             out = Path.home() / ".dume" / "camera" / time.strftime("pick-%Y%m%d-%H%M%S.jpg")
             out.parent.mkdir(parents=True, exist_ok=True)
             cv2.imwrite(str(out), pick.annotate(image, view, found))
@@ -936,6 +940,21 @@ def cmd_dashboard(args) -> int:
     finally:
         feed.stop()
         cam.close()
+    return 0
+
+
+def cmd_segment_server(args) -> int:
+    """Run the object-outline model here for the arm's computer to use (start this on the Mac)."""
+    from dume import segment
+
+    print("Loading the model...", flush=True)
+    segment.run_local(np.zeros((480, 640, 3), np.uint8))  # load and warm up before the first real frame
+    server = segment.make_server(args.port)
+    print(f"Segmenter ready: http://{os.uname().nodename}:{args.port}/segment   (Ctrl-C to stop)", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
     return 0
 
 
@@ -1132,6 +1151,9 @@ def build_parser() -> argparse.ArgumentParser:
     pdb.add_argument("--device", help="camera device path (default: the first /dev/v4l/by-id camera)")
     pdb.add_argument("--exposure", type=float, default=None, help="manual camera exposure (default: auto)")
 
+    pss = sub.add_parser("segment-server", help="run the object-outline model here for the arm's computer (Mac)")
+    pss.add_argument("--port", type=int, default=8001, help="port to serve on (default 8001)")
+
     sub.add_parser("shell", help="load once, then run commands at a dume> prompt (also: bare `dume`)")
 
     psim = sub.add_parser("sim", help="interactive PyBullet sim, Xbox-driven")
@@ -1236,6 +1258,7 @@ _COMMANDS = {
     "camera": cmd_camera,
     "pick": cmd_pick,
     "dashboard": cmd_dashboard,
+    "segment-server": cmd_segment_server,
     "shell": cmd_shell,
 }
 

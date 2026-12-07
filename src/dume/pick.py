@@ -174,12 +174,50 @@ def detect(image, view: MatView, *, min_area: int = 500, threshold: float = 14.0
     floor, volume = view.workspace_masks(image.shape)
     mask = cv2.bitwise_and(foreground(image, floor, threshold=threshold), volume)
     n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    blobs = [np.nonzero(labels == i) for i in range(1, n) if stats[i, cv2.CC_STAT_AREA] >= min_area]
+    return _measure(blobs, view, floor)
+
+
+def detect_outlines(polygons, view: MatView, shape, *, min_area: int = 500, max_floor_share: float = 0.4,
+                    inside: float = 0.7) -> list[Detection]:
+    """Objects standing on the workspace's mat, from a segmenter's outlines (``dume.segment``).
+
+    An outline is an object if it stands in the workspace. Dropped: specks; anything covering
+    more than ``max_floor_share`` of the workspace (that is the mat itself, or the desk); and
+    outlines lying mostly inside a bigger kept one (an object's own markings and parts).
+    """
+    import cv2
+
+    floor, _ = view.workspace_masks(shape)
+    floor_area = max(int((floor > 0).sum()), 1)
+    fx, fy, fw, fh = cv2.boundingRect(floor)
+    masks = []
+    for poly in polygons:
+        pts = np.round(np.asarray(poly)).astype(np.int32)
+        x, y, w, h = cv2.boundingRect(pts)
+        # Cheap rejections first: specks, and outlines nowhere near the workspace.
+        if cv2.contourArea(pts) < min_area or x > fx + fw or x + w < fx or y > fy + fh or y + h < fy:
+            continue
+        m = np.zeros(shape[:2], np.uint8)
+        cv2.fillPoly(m, [pts], 1)
+        area = int(m.sum())
+        if area < min_area or int((m & (floor > 0)).sum()) > max_floor_share * floor_area:
+            continue
+        masks.append((area, m))
+    masks.sort(key=lambda t: -t[0])
+    kept = []
+    for area, m in masks:
+        if any(int((m & k).sum()) > inside * area for k in kept):
+            continue
+        kept.append(m)
+    return _measure([np.nonzero(m) for m in kept], view, floor)
+
+
+def _measure(blobs, view: MatView, floor) -> list[Detection]:
+    """Turn pixel blobs (``(ys, xs)`` index arrays) into detections, nearest the base first."""
     ax, ay = sag._pan_axis_xy(_kin())
     out = []
-    for i in range(1, n):
-        if stats[i, cv2.CC_STAT_AREA] < min_area:
-            continue
-        ys, xs = np.nonzero(labels == i)
+    for ys, xs in blobs:
         pts = np.column_stack([xs, ys]).astype(float)
         # "Down" in the picture at this object: the camera is rolled, so it is not the y axis.
         base = view.on_plane([pts.mean(axis=0)])[0]
@@ -201,8 +239,8 @@ def detect(image, view: MatView, *, min_area: int = 500, threshold: float = 14.0
         top_ray = view.rays([0.5 * (a0 + a1) * across + d_top * down])[0]
         s = ((center - view.pose.t[:2]) @ sight) / (top_ray[:2] @ sight)
         height = float(max(view.pose.t[2] + s * top_ray[2] - view.mat_z, 0.0))
-        det = Detection(center, contact[:2], width, height, bottom,
-                        tuple(int(v) for v in stats[i, :4]), int(stats[i, cv2.CC_STAT_AREA]),
+        box = (int(xs.min()), int(ys.min()), int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1))
+        det = Detection(center, contact[:2], width, height, bottom, box, int(len(xs)),
                         reach=float(math.hypot(center[0] - ax, center[1] - ay)))
         if width > MAX_WIDTH:
             det.problem = f"too wide for the jaws ({width * 1000:.0f} mm)"
@@ -339,3 +377,14 @@ def run_release(io, kin, plan: GraspPlan, start, *, speed: float = 0.04, dt: flo
     q = _line(io, kin, plan, plan.z_hover, plan.z_grasp, plan.closed, seed=np.asarray(start, float), **line)
     q = _grip(io, q, plan.open, seconds=0.6, dt=dt, realtime=realtime)
     return _line(io, kin, plan, plan.z_grasp, plan.z_hover, plan.open, seed=q, **line)
+
+
+def see(image, view: MatView, segmenter=None) -> list[Detection]:
+    """What is on the mat: from the segmenter's outlines if there is one and it works, else
+    from the colour detector (which clutter and coloured light confuse)."""
+    if segmenter is not None:
+        try:
+            return detect_outlines(segmenter(image), view, image.shape)
+        except ImportError:
+            segmenter.source = "none"  # the model is not installed on this machine
+    return detect(image, view)

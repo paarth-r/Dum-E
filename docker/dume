@@ -34,6 +34,9 @@ args=(
     -v "$HOME/.cache/dume-pyc:/pyc" -e PYTHONPYCACHEPREFIX=/pyc
     --network host
 )
+# Python packages added after the image was built (FastSAM: `uv pip install --target ~/extra ...`
+# inside the container), until they are baked into the image.
+[ -d "$HOME/.cache/dume-home/extra" ] && args+=(-e PYTHONPATH="$HOME/extra" -e YOLO_VERBOSE=False -e YOLO_CONFIG_DIR="$HOME/.yolo")
 [ -t 0 ] && [ -t 1 ] && args+=(-it)
 
 # The arm: the stable by-id symlink if present, else any ttyACM. Shown inside as /dev/ttyACM0,

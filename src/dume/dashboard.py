@@ -47,7 +47,9 @@ async function tick() {{
     const s = await (await fetch('/{name}/state.json', {{cache: 'no-store'}})).json();
     document.getElementById('status').textContent =
       s.objects.length + ' object' + (s.objects.length === 1 ? '' : 's') + ' on the mat, ' +
-      s.camera_fps.toFixed(0) + ' fps camera, looked ' + s.age_s.toFixed(1) + ' s ago';
+      s.camera_fps.toFixed(0) + ' fps camera, looked ' + s.age_s.toFixed(1) + ' s ago' +
+      (s.segmenter ? ', outlines from ' + (s.segmenter === 'remote' ? 'the Mac' : s.segmenter === 'local' ?
+        'this machine (slow)' : 'colour only') + ' in ' + s.segment_ms + ' ms' : '');
     const rows = s.objects.map(o => '<tr><td>' + (o.x * 100).toFixed(1) + '</td><td>' + (o.y * 100).toFixed(1) +
       '</td><td>' + (o.width * 1000).toFixed(0) + '</td><td>' + (o.height * 1000).toFixed(0) +
       '</td><td class="note">' + (o.problem || '') + '</td></tr>').join('');
@@ -79,6 +81,7 @@ class Feed:
         self._jpeg_n = 0
         self._fps = 0.0
         self.error = ""
+        self.info: dict = {}          # extra facts for the page (which segmenter answered, how fast)
         self._stop = threading.Event()
         self._threads = [threading.Thread(target=f, daemon=True) for f in (self._capture, self._look, self._draw)]
 
@@ -156,7 +159,7 @@ class Feed:
             found, at = list(self._detections), self._detected_at
         return {
             "camera": self.name, "camera_fps": round(self._fps, 1), "error": self.error,
-            "age_s": round(time.monotonic() - at, 2) if at else -1.0,
+            "age_s": round(time.monotonic() - at, 2) if at else -1.0, **self.info,
             "objects": [{"x": float(d.center[0]), "y": float(d.center[1]), "width": float(d.width),
                          "height": float(d.height), "problem": d.problem} for d in found],
         }
@@ -231,11 +234,22 @@ def camera_feed(name: str = "camA", device: str | None = None, exposure: float |
     cam = camera.ReconnectingCamera(device, exposure=exposure)
     intr = intrinsics.Intrinsics.load()
     detect = annotate = None
+    feed_info = {}
     if intr is not None:
+        from dume import segment
+
         view = pick.MatView(intr, pick.CameraPose.load())
-        detect = lambda image: pick.detect(image, view)                 # noqa: E731
+        seg = segment.Segmenter()
+
+        def detect(image):
+            found = pick.see(image, view, seg)
+            feed_info.update(segmenter=seg.source, segment_ms=round(seg.last_ms))
+            return found
+
         annotate = lambda image, found: pick.annotate(image, view, found)  # noqa: E731
-    return Feed(name, lambda: cam.read().image, detect=detect, annotate=annotate), cam
+    feed = Feed(name, lambda: cam.read().image, detect=detect, annotate=annotate)
+    feed.info = feed_info
+    return feed, cam
 
 
 def fetch_frame(name: str = "camA", port: int = DEFAULT_PORT, timeout: float = 2.0) -> np.ndarray | None:
