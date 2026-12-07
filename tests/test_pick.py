@@ -126,7 +126,10 @@ class FakeArm:
         return np.r_[self.sent[-1][:5], self.jaw]
 
     def read_loads(self):
-        return np.array([0, 0, 0, 0, 0, 300.0 if self.stops_at is not None else 20.0])
+        if self.stops_at is None:
+            return np.array([0, 0, 0, 0, 0, 32.0])
+        # Like the real servo: pushes harder the further short of the command it is held, up to its limit.
+        return np.array([0, 0, 0, 0, 0, min(500.0, 32.0 + 54.0 * max(self.jaw - self.sent[-1][5], 0.0))])
 
 
 def test_the_arm_waits_for_the_jaws_to_stop_before_lifting(view, kin):
@@ -139,7 +142,7 @@ def test_the_arm_waits_for_the_jaws_to_stop_before_lifting(view, kin):
     at_bottom = np.nonzero(z < plan.z_grasp + 1e-4)[0]
     closing_cmd_done = np.nonzero(sent[:, 5] <= plan.closed + 1e-9)[0][0]
     assert at_bottom[-1] - closing_cmd_done >= 10      # it stayed down well after commanding closed
-    assert plan.held and plan.grip_load == 300.0 and sent[-1][5] == plan.closed
+    assert plan.held and plan.grip_load == 500.0 and sent[-1][5] == plan.closed
 
 
 def test_jaws_that_shut_on_nothing_mean_no_lift_and_no_carry(view, kin):
@@ -147,8 +150,25 @@ def test_jaws_that_shut_on_nothing_mean_no_lift_and_no_carry(view, kin):
     plan = pick.plan_grasp(d, kin)
     io = FakeArm(stops_at=None)
     end = pick.run_grasp(io, kin, plan, pick.LOOK_POSE, realtime=False, put_back=False)
-    assert not plan.held and plan.grip_at < plan.closed + pick.HELD_MARGIN
+    assert not plan.held and plan.grip_at == pytest.approx(plan.closed)
     assert end[5] == plan.open and kin.fk(end)[2, 3] == pytest.approx(plan.z_hover, abs=1e-3)
+
+
+@pytest.mark.parametrize("pos,load,held", [
+    (5, 32, False), (6, 56, False), (5, 0, False),          # shut on nothing (real readings)
+    (7, 140, True),                                          # the thin Lego piece that was misread
+    (10, 320, True), (16, 500, True), (32, 500, True),       # ordinary objects
+])
+def test_real_gripper_readings_are_judged_correctly(pos, load, held):
+    assert pick.is_held(pos, load) is held
+
+
+def test_a_thin_object_that_lets_the_jaws_nearly_shut_still_counts_as_held(view, kin):
+    d = pick.detect(scene(view, [(0.2, 0.0, 0.03, 0.04, (60, 90, 220))]), view)[0]
+    plan = pick.plan_grasp(d, kin)
+    io = FakeArm(stops_at=7.0)
+    end = pick.run_grasp(io, kin, plan, pick.LOOK_POSE, realtime=False, lift_hold_s=0.1, put_back=False)
+    assert plan.held and plan.grip_at == pytest.approx(7.0) and end[5] == plan.closed
 
 
 def test_the_grasp_closes_at_the_bottom_lifts_and_puts_back(view, kin):

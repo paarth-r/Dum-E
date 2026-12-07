@@ -980,6 +980,12 @@ def cmd_cleanup(args) -> int:
         look = pick.look_pose(getattr(io, "joint_trim", None))
         total = 0
         try:
+            # What the jaws read when they shut on nothing, measured now: the yardstick for
+            # telling a grasp (even of something thin) from an empty close.
+            closed_q, e_pos, e_load = pick.close_until_stopped(io, at, 5.0, dt=cfg.dt, realtime=True)
+            empty = (e_pos, e_load)
+            at = closed_q
+            print(f"Jaws shut on nothing read {e_pos:.1f} with load {e_load:.0f}.")
             with RawKeys() as keys:
                 while True:
                     tried: list = []
@@ -1016,7 +1022,7 @@ def cmd_cleanup(args) -> int:
                               f"about {target.width * 1000:.0f} mm wide ({len(queue)} more on the list)")
                         say = lambda s: print("    " + s)  # noqa: E731
                         fast = dict(joint_speed_dps=args.speed, speed=0.15 * args.speed / 135.0, dt=cfg.dt, say=say)
-                        at = pick.run_grasp(io, kin, plan, at, put_back=False, lift_hold_s=0.15, **fast)
+                        at = pick.run_grasp(io, kin, plan, at, put_back=False, lift_hold_s=0.15, empty=empty, **fast)
                         if not plan.held:
                             print("    nothing in the jaws; going back to look again")
                             queue.clear()  # the picture is stale: something moved, or the aim was off

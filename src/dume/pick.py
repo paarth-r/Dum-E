@@ -395,8 +395,22 @@ def _grip(io, q, value, *, seconds, dt, realtime):
     return q
 
 
-# The jaws count as holding something if they stop this far (0-100 scale) short of fully shut.
-HELD_MARGIN = 4.0
+# Telling a grasp from an empty close, from the real arm's logs (2026-12-06, 60-odd closes):
+#   shut on nothing      jaws stop at 5 to 6, load 20 to 56
+#   on a thin Lego piece jaws stop at 7, load 140   (five in a row were wrongly called empty)
+#   on a normal object   jaws stop at 10 to 32, load 320 to 500 (500 is the servo's torque limit)
+# The load is the servo pushing against whatever stops it, so it rises with how far short of
+# shut the jaws are held: both readings say the same thing, and the load says it more finely.
+# Something is held if the jaws stop clearly short of where they stop empty, or push clearly
+# harder than they do empty. ``EMPTY`` is the usual empty reading; `dume cleanup` measures the
+# real one by closing the jaws in the air before it starts.
+EMPTY = (5.0, 40.0)           # (jaw position, load) when the jaws shut on nothing
+HELD_POS_MARGIN = 1.2
+HELD_LOAD_MARGIN = 60.0
+
+
+def is_held(pos: float, load: float, empty=EMPTY) -> bool:
+    return pos > empty[0] + HELD_POS_MARGIN or load > empty[1] + HELD_LOAD_MARGIN
 
 
 def close_until_stopped(io, q, closed: float, *, dt: float, realtime: bool, ramp_s: float = 0.4,
@@ -431,7 +445,7 @@ def close_until_stopped(io, q, closed: float, *, dt: float, realtime: bool, ramp
 
 def run_grasp(io, kin, plan: GraspPlan, start, *, lift_hold_s: float = 2.0, put_back: bool = True,
               joint_speed_dps: float = 135.0, speed: float = 0.15, dt: float = 0.02, realtime: bool = True,
-              say=lambda s: None) -> np.ndarray:
+              say=lambda s: None, empty=EMPTY) -> np.ndarray:
     """Carry out ``plan`` from the joints ``start``. Returns the last commanded joints.
 
     The arm does not lift until the jaws have stopped closing. If they stopped apart, something
@@ -449,12 +463,12 @@ def run_grasp(io, kin, plan: GraspPlan, start, *, lift_hold_s: float = 2.0, put_
     q = _line(io, kin, plan, plan.z_hover, plan.z_grasp, plan.open, seed=hover_open, **line)
     say("closing")
     q, plan.grip_at, plan.grip_load = close_until_stopped(io, q, plan.closed, dt=dt, realtime=realtime)
-    plan.held = plan.grip_at > plan.closed + HELD_MARGIN
+    plan.held = is_held(plan.grip_at, plan.grip_load, empty)
     if not plan.held:
-        say(f"the jaws shut all the way (at {plan.grip_at:.0f}, load {plan.grip_load:.0f}): nothing grasped")
+        say(f"the jaws shut all the way (at {plan.grip_at:.1f}, load {plan.grip_load:.0f}): nothing grasped")
         q = _grip(io, q, plan.open, seconds=0.3, dt=dt, realtime=realtime)
         return _line(io, kin, plan, plan.z_grasp, plan.z_hover, plan.open, seed=q, **line)
-    say(f"holding something (jaws stopped at {plan.grip_at:.0f}, load {plan.grip_load:.0f}); lifting")
+    say(f"holding something (jaws stopped at {plan.grip_at:.1f}, load {plan.grip_load:.0f}); lifting")
     q = _line(io, kin, plan, plan.z_grasp, plan.z_hover, plan.closed, seed=q, **line)
     for _ in range(int(lift_hold_s / dt)):
         io.write_joints(q)
@@ -462,9 +476,10 @@ def run_grasp(io, kin, plan: GraspPlan, start, *, lift_hold_s: float = 2.0, put_
             time.sleep(dt)
     if hasattr(io, "read_joints"):
         plan.grip_at = float(io.read_joints()[5])
-        plan.held = plan.grip_at > plan.closed + HELD_MARGIN
+        plan.grip_load = float(io.read_loads()[5]) if hasattr(io, "read_loads") else plan.grip_load
+        plan.held = is_held(plan.grip_at, plan.grip_load, empty)
         if not plan.held:
-            say("it slipped out on the way up")
+            say(f"it slipped out on the way up (jaws now at {plan.grip_at:.1f}, load {plan.grip_load:.0f})")
             return _grip(io, q, plan.open, seconds=0.3, dt=dt, realtime=realtime)
     if put_back:
         say("putting it back")
