@@ -813,7 +813,7 @@ def cmd_camera(args) -> int:
 def cmd_pick(args) -> int:
     """Look at the mat, find an object standing on it, and pick it up.
 
-    The arm goes to the calibration middle pose (every joint mid-range, clear of the camera's
+    The arm lifts up out of the camera's view (no swing to a set pose, clear of the camera's
     view), one frame is searched for anything that does not
     look like the mat, and the nearest object that fits the jaws is grasped from above, lifted,
     and (unless ``--keep``) put back. ``--look`` stops after reporting what it sees. The
@@ -857,10 +857,9 @@ def cmd_pick(args) -> int:
             return 2
         q = io.read_joints()
         try:
-            # From wherever the arm is, straight to the middle pose: no need to start folded.
-            look = pick.look_pose(getattr(io, "joint_trim", None))
-            look[5] = q[5]
-            print("Moving to the calibration middle pose to look.")
+            # From wherever the arm is, straight up out of the camera's view.
+            look = pick.look_pose(q)
+            print("Lifting out of the camera's view to look.")
             gs.move_slow(io, q, look, **move)
             at = look
             time.sleep(0.4)
@@ -928,9 +927,9 @@ def cmd_pick(args) -> int:
 def cmd_cleanup(args) -> int:
     """Clear the mat: pick up every object the arm can reach and drop it in the box.
 
-    Looks once from the calibration middle pose, then works through what it saw: pick the next
+    Lifts up out of the camera's view, looks once, then works through what it saw: pick the next
     object, carry it to the saved ``drop`` pose (`dume save-pose --name drop`), lower it into
-    the box, let go, straight on to the next. It goes back to the middle pose to look again
+    the box, let go, straight on to the next. It lifts up where it is to look again
     only when the jaws closed on nothing or the list is finished (a last look confirms the mat
     is clear). Stops when nothing reachable is left, when the same spot has come up empty
     three times, or after ``--max`` objects. It then folds to zero and waits with the arm
@@ -977,7 +976,6 @@ def cmd_cleanup(args) -> int:
             print("Arm is not calibrated. Run `dume calibrate` first.", file=sys.stderr)
             return 2
         at = io.read_joints()
-        look = pick.look_pose(getattr(io, "joint_trim", None))
         total = 0
         try:
             # What the jaws read when they shut on nothing, measured now: the yardstick for
@@ -990,13 +988,13 @@ def cmd_cleanup(args) -> int:
                 while True:
                     tried: list = []
                     moved = 0
-                    # One look from the middle pose lists everything; the arm then works through the list,
-                    # going straight from the box to the next object. It only goes back to the middle pose
-                    # to look again when a grasp came up empty or the list has run out.
+                    # One look lists everything; the arm then works through the list, going straight from
+                    # the box to the next object. To look (at the start, after an empty grasp, when the
+                    # list runs out) it only lifts up out of the camera's view, wherever it is.
                     queue: list = []
                     while moved < args.max:
                         if not queue:
-                            look[5] = at[5]
+                            look = pick.look_pose(at)  # straight up where it is: no swing back to the middle
                             gs.move_slow(io, at, look, **move)
                             at = look.copy()
                             image = look_now()
@@ -1024,7 +1022,7 @@ def cmd_cleanup(args) -> int:
                         fast = dict(joint_speed_dps=args.speed, speed=0.15 * args.speed / 135.0, dt=cfg.dt, say=say)
                         at = pick.run_grasp(io, kin, plan, at, put_back=False, lift_hold_s=0.15, empty=empty, **fast)
                         if not plan.held:
-                            print("    nothing in the jaws; going back to look again")
+                            print("    nothing in the jaws; lifting to look again")
                             queue.clear()  # the picture is stale: something moved, or the aim was off
                             continue
                         at = pick.run_carry_and_drop(io, kin, plan, at, drop_q, lower=args.lower_mm / 1000.0, **fast)

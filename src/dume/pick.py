@@ -27,18 +27,18 @@ from dume import sag
 # The mat's top surface in the arm's frame: the desk the base is screwed to, plus the mat
 # (3.24 mm, measured with calipers 2026-12-06).
 MAT_Z = sag.BASE_BOTTOM_Z + 0.00324
-# Where the arm waits while the camera looks: the "middle of every joint" pose calibration
-# starts from (all joints at 0: straight out in front, 23 cm and more above the desk, which
-# is above everything the camera sees).
-LOOK_POSE = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 5.0])
+# Where the arm waits while the camera looks: lifted up out of the picture. The camera sees
+# almost nothing higher than about 8 cm above the desk, and in this pose every link past the
+# shoulder is 20 cm up or more (checked on the real camera, 2026-12-06).
+LOOK_POSE = np.array([0.0, -60.0, 10.0, 60.0, 0.0, 5.0])
 
 
-def look_pose(joint_trim=None) -> np.ndarray:
-    """The calibration middle pose as the servos know it. A joint-zero trim says where a servo's
-    own middle really is, so it is added back to land on the pose that was set by hand."""
+def look_pose(q_now=None) -> np.ndarray:
+    """The lifted pose to look from, facing the way the arm already faces: only the arm goes
+    up, the base does not swing, and the jaws stay as they are."""
     q = LOOK_POSE.copy()
-    if joint_trim is not None:
-        q[:5] += np.asarray(joint_trim, float)[:5]
+    if q_now is not None:
+        q[0], q[5] = float(q_now[0]), float(q_now[5])
     return q
 # Where objects are looked for: the part of the mat the gripper can reach. The tip reaches
 # 8.5 to 20.5 cm from the pan axis pointing straight down (hovering lower when close in), and out to 34.5 cm by leaning the

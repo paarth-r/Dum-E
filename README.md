@@ -276,13 +276,13 @@ dictionary. Not done yet: the camera's pose in the arm's frame.
 ## Picking by sight (`dume pick`)
 
 ```bash
-dume pick --look     # go to the middle pose, report what is on the mat, save the annotated picture
+dume pick --look     # lift out of view, report what is on the mat, save the annotated picture
 dume pick            # ... then grasp the nearest object that fits, lift it, put it back
 dume pick --keep     # hold it up until Enter
 ```
 
-From wherever it is, the arm first goes to the pose calibration starts from (every joint at the middle of its
-range: straight out in front, above everything the camera sees), then one frame is searched for anything that does
+From wherever it is, the arm first lifts up out of the camera's view (it does not swing to a
+set pose), then one frame is searched for anything that does
 not look like the mat (the mat's shading is modelled as a smooth surface, so uneven light is
 not an object). An object's bottom centre in the picture is where it meets the mat, and a
 pixel on the mat maps to one point on the desk (the plane-to-plane homography, computed as a
@@ -306,11 +306,11 @@ dume cleanup                  # pick up everything reachable and drop it in the 
 dume cleanup --lower-mm 60    # lower further into the box before letting go (default 40)
 ```
 
-It looks once from the middle pose, then works through what it saw: pick the next object,
+It lifts up out of the camera's view, looks once, then works through what it saw: pick the next object,
 raise it, swing to the `drop` pose, lower it straight down, let go, straight on to the next.
 The arm does not lift until the jaws have stopped closing, and where they stopped says whether
 anything is held: jaws that shut all the way grasped nothing, so nothing is carried to the box
-and the arm goes back to the middle pose to look again. It also looks again when the list is
+and the arm lifts up where it is to look again. It also looks again when the list is
 finished, to confirm the mat is clear. It stops when nothing reachable is left, when the same
 spot has come up empty three times, or after `--max` objects. Then it folds to zero and
 waits with the arm powered: press `c` to clean up again, `q` to quit. Each look is

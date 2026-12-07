@@ -188,10 +188,15 @@ def test_the_grasp_closes_at_the_bottom_lifts_and_puts_back(view, kin):
     assert np.max(np.abs(np.diff(np.array(io.sent)[:, :5], axis=0))) < 3.5  # no jumps between ticks
 
 
-def test_the_look_pose_is_the_calibration_middle_as_the_servos_know_it():
-    np.testing.assert_allclose(pick.look_pose()[:5], 0.0)
-    trimmed = pick.look_pose([0, 0, -7.3, 0, 0, 0])
-    assert trimmed[2] == -7.3 and trimmed[5] == pick.LOOK_POSE[5]  # servo sees 0 once the trim is taken off
+def test_looking_only_lifts_the_arm_it_does_not_swing_the_base(kin):
+    from dume import gravity_sweep as gs
+
+    at = np.array([-70.0, 20.0, 40.0, 30.0, 0.0, 100.0])
+    q = pick.look_pose(at)
+    assert q[0] == -70.0 and q[5] == 100.0                       # same heading, jaws untouched
+    np.testing.assert_allclose(q[1:5], pick.LOOK_POSE[1:5])
+    heights = [p[2] for p in gs._frame_positions(kin, q).values()]
+    assert min(gs._frame_positions(kin, q)[f][2] for f in gs.CHAIN_FRAMES) > 0.15, heights  # above the camera's view
 
 
 def test_carry_and_drop_keeps_hold_until_it_is_down_in_the_box(view, kin):
