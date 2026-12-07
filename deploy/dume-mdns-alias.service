@@ -7,7 +7,7 @@ Requires=avahi-daemon.service
 [Service]
 # Publishes this machine's IPv4 and IPv6 addresses under the extra name. Both are needed: with
 # only IPv4, a Mac waits 5 s for the IPv6 answer before every connection.
-ExecStart=/home/sauron/Dum-E/deploy/mdns-alias.sh sauron.local
+ExecStart=/usr/bin/python3 /home/sauron/Dum-E/deploy/mdns-alias.py sauron.local
 Restart=always
 RestartSec=10
 
