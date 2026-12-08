@@ -69,18 +69,37 @@ def test_objects_come_nearest_first_and_unpickable_ones_say_why(view):
     assert "too wide" in found[0].problem and not found[1].problem
 
 
+def _jaws(kin, plan, d):
+    """Where the planned grasp puts the fixed jaw relative to the object's centre (along and
+    across the gap direction it was aimed in), the angle between the gap and ``d.axis`` (deg),
+    and the tip pose."""
+    T = kin.fk(pick._pose(kin, plan, plan.z_grasp, plan.open))
+    gap = -T[:2, 0] / np.linalg.norm(T[:2, 0])       # fixed jaw -> moving jaw, on the mat
+    off = T[:2, 3] - d.center
+    along, across = off @ gap, off @ np.array([-gap[1], gap[0]])
+    angle = None if d.axis is None else np.degrees(np.arcsin(abs(gap[0] * d.axis[1] - gap[1] * d.axis[0])))
+    return along, across, angle, T
+
+
+def test_a_detection_knows_which_way_its_width_runs(view):
+    d = pick.detect(scene(view, [(0.2, -0.03, 0.03, 0.04, (60, 90, 220))]), view)[0]
+    sight = d.contact - view.pose.t[:2]
+    sight /= np.linalg.norm(sight)
+    assert np.linalg.norm(d.axis) == pytest.approx(1.0)
+    assert abs(d.axis @ sight) < np.sin(np.radians(5))
+
+
 def test_the_plan_puts_the_gripper_over_the_object_and_never_into_the_mat(view, kin):
     d = pick.detect(scene(view, [(0.2, -0.03, 0.03, 0.04, (60, 90, 220))]), view)[0]
     plan = pick.plan_grasp(d, kin)
-    q = pick._pose(kin, plan, plan.z_grasp, plan.open)
-    T = kin.fk(q)
-    # The tip (the fixed jaw) is on the line from the pan axis to the object, behind its near side.
-    axis = np.array(sag._pan_axis_xy(kin))
-    out = (d.center - axis) / np.linalg.norm(d.center - axis)
-    along, across = (T[:2, 3] - d.center) @ out, (T[:2, 3] - d.center) @ np.array([-out[1], out[0]])
+    along, across, angle, T = _jaws(kin, plan, d)
+    # The tip (the fixed jaw) is beside the object on the line its width runs along, and the
+    # moving jaw closes toward it across that width.
     assert along == pytest.approx(-(d.width / 2 + pick.BACK_OFF), abs=0.002) and abs(across) < 0.002
+    assert angle < 2.0 and abs(plan.roll) <= 95.0
     assert plan.open == 100.0
     assert T[2, 2] < -0.99  # pointing straight down
+    assert T[2, 3] == pytest.approx(plan.z_grasp, abs=0.001)
     assert plan.z_grasp - sag.JAW_PAST_TIP >= pick.MAT_Z + 0.003 - 1e-9
     assert plan.z_hover > plan.z_grasp + 0.02
     d.problem = "too wide"
@@ -93,10 +112,34 @@ def test_a_far_object_is_reached_by_leaning_the_gripper_forward(view, kin):
     assert not d.problem and d.reach > 0.27          # beyond what the arm reaches pointing straight down
     plan = pick.plan_grasp(d, kin)
     assert plan.pitch < 90
+    along, across, angle, T = _jaws(kin, plan, d)
+    assert along == pytest.approx(-(d.width / 2 + pick.BACK_OFF), abs=0.002) and abs(across) < 0.002
+    assert angle < 2.0
+    assert T[2, 3] == pytest.approx(plan.z_grasp, abs=0.001) and T[2, 3] > pick.MAT_Z + 0.003
+
+
+def test_without_a_width_direction_the_jaws_open_along_the_line_from_the_base(view, kin):
+    d = pick.detect(scene(view, [(0.2, -0.03, 0.03, 0.04, (60, 90, 220))]), view)[0]
+    d.axis = None
+    plan = pick.plan_grasp(d, kin)
     T = kin.fk(pick._pose(kin, plan, plan.z_grasp, plan.open))
     axis = np.array(sag._pan_axis_xy(kin))
-    assert np.linalg.norm(T[:2, 3] - axis) == pytest.approx(d.reach - d.width / 2 - pick.BACK_OFF, abs=0.002)
-    assert T[2, 3] > pick.MAT_Z + 0.003
+    out = (d.center - axis) / np.linalg.norm(d.center - axis)
+    along, across = (T[:2, 3] - d.center) @ out, (T[:2, 3] - d.center) @ np.array([-out[1], out[0]])
+    assert along == pytest.approx(-(d.width / 2 + pick.BACK_OFF), abs=0.002) and abs(across) < 0.002
+    assert abs(plan.roll) < 5.0
+
+
+@pytest.mark.parametrize("deg", [0.0, 45.0, 90.0, 135.0])
+def test_the_jaws_turn_to_whichever_way_the_width_runs(view, kin, deg):
+    d = pick.detect(scene(view, [(0.2, 0.0, 0.03, 0.04, (60, 90, 220))]), view)[0]
+    d.axis = np.array([np.cos(np.radians(deg)), np.sin(np.radians(deg))])
+    plan = pick.plan_grasp(d, kin)
+    along, across, angle, _ = _jaws(kin, plan, d)
+    assert along == pytest.approx(-(d.width / 2 + pick.BACK_OFF), abs=0.002) and abs(across) < 0.002
+    assert angle < 2.0
+    lo, hi = kin.joint_limits_deg()[4]
+    assert lo + 3.0 <= plan.roll <= hi - 3.0 and abs(plan.roll) <= 95.0
 
 
 def test_the_workspace_is_the_reachable_ring_cut_to_the_mat(kin):

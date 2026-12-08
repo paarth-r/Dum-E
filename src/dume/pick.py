@@ -5,10 +5,12 @@ from the mat's colour. Its bottom centre in the picture is where it meets the ma
 on the mat maps to one point on the desk (a plane-to-plane homography, done here as a ray
 through the lens meeting the mat plane), so that gives the object's near edge in the arm's
 frame. Its width in the picture gives a rough size, the centre is taken half a width further
-along the line of sight, and the gripper comes straight down around that.
+along the line of sight, and the gripper comes straight down around that with the wrist
+turned so the jaws close across that width: the one size the camera actually measures.
 
-Limits: dark objects on the dark mat are invisible, size is rough, and the jaws always open
-across the line from the base to the object (fine for round or small things).
+Limits: dark objects on the dark mat are invisible, size is rough, and how deep an object runs
+along the camera's line of sight is not seen at all (it is guessed to be as deep as it is
+wide), so a long object lying across the view reads as too wide for the jaws.
 """
 
 from __future__ import annotations
@@ -85,10 +87,11 @@ def workspace_outline(kin=None) -> np.ndarray:
     return np.array(ring)
 MAX_HEIGHT = 0.08             # objects taller than this are cut off (the camera sees little higher)
 MAX_WIDTH = 0.055             # wider than this will not fit between the jaws
-# The fixed jaw sits at the tip point and the moving jaw swings open away from the base, so the
-# gap is in front of the tip. The fixed jaw is put this far behind the object's near side:
-# too far back only means the closing jaw sweeps the object in, too far forward lands on it.
+# The fixed jaw sits at the tip point and the moving jaw swings open away from it (away from
+# the base when the wrist is not rolled). The fixed jaw is put this far clear of the object's
+# side: too far only means the closing jaw sweeps the object in, too close lands on it.
 BACK_OFF = 0.012
+ROLL_MARGIN = 3.0             # deg kept clear of the wrist roll's limits
 GRIP_OPEN = 100.0             # all the way
 DEFAULT_POSE_FILE = Path.home() / ".dume" / "camera_pose.json"
 
@@ -167,6 +170,7 @@ class Detection:
     area_px: int
     reach: float = 0.0        # m from the pan axis
     problem: str = ""         # why it cannot be picked, if it cannot
+    axis: np.ndarray | None = None  # unit (x, y) the width runs along; None: not known
 
 
 def foreground(image, floor_mask, *, threshold: float = 14.0) -> np.ndarray:
@@ -284,10 +288,11 @@ def _measure(blobs, view: MatView, floor) -> list[Detection]:
         height = float(max(view.pose.t[2] + s * top_ray[2] - view.mat_z, 0.0))
         box = (int(xs.min()), int(ys.min()), int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1))
         det = Detection(center, contact[:2], width, height, bottom, box, int(len(xs)),
-                        reach=float(math.hypot(center[0] - ax, center[1] - ay)))
+                        reach=float(math.hypot(center[0] - ax, center[1] - ay)),
+                        axis=(right - left)[:2] / max(width, 1e-9))
         if width > MAX_WIDTH:
             det.problem = f"too wide for the jaws ({width * 1000:.0f} mm)"
-        elif not REACH[0] <= det.reach - width / 2 - BACK_OFF <= REACH[1]:
+        elif not any(REACH[0] <= math.hypot(f[0] - ax, f[1] - ay) <= REACH[1] for f, _ in _jaw_sides(det)):
             det.problem = f"out of reach ({det.reach * 100:.0f} cm from the pan axis)"
         out.append(det)
     return sorted(out, key=lambda d: d.reach)
@@ -305,6 +310,10 @@ def annotate(image, view: MatView, detections) -> np.ndarray:
         x, y, w, h = d.box_px
         cv2.rectangle(img, (x, y), (x + w, y + h), colour, 1)
         cv2.circle(img, tuple(int(v) for v in d.bottom_px), 5, colour, -1)
+        if d.axis is not None:  # the line the jaws close along
+            ends = [np.r_[d.center + s * d.width / 2 * d.axis, view.mat_z] for s in (-1.0, 1.0)]
+            e0, e1 = np.round(view.to_pixels(ends)).astype(int)
+            cv2.line(img, tuple(int(v) for v in e0), tuple(int(v) for v in e1), (255, 0, 255), 2)
         c = view.to_pixels([[d.center[0], d.center[1], view.mat_z]])[0]
         cv2.drawMarker(img, tuple(int(v) for v in c), (255, 0, 255), cv2.MARKER_CROSS, 16, 2)
         cv2.putText(img, f"({d.center[0] * 100:.1f},{d.center[1] * 100:.1f})cm w{d.width * 1000:.0f} h{d.height * 1000:.0f}",
@@ -333,6 +342,8 @@ class GraspPlan:
     z_hover: float            # tip-frame heights, m
     z_grasp: float
     pitch: float = 90.0       # gripper tilt, deg: 90 straight down, less leans it forward to reach further
+    roll: float = 0.0         # wrist roll, deg: turns the jaws to close across the object's width
+    dz: float = 0.0           # m the roll lifts the tip by; taken off the height asked of the arm
     held: bool = False        # set by run_grasp: the jaws stopped on something and kept it through the lift
     grip_at: float = 0.0      # where the jaws stopped, 0-100 (near ``closed`` means they shut on nothing)
     grip_load: float = 0.0    # the gripper servo's load when they stopped, raw units
@@ -341,35 +352,96 @@ class GraspPlan:
     steps: list = field(default_factory=list)
 
 
+def _jaw_sides(det: Detection) -> list:
+    """The ways the jaws can go around an object: ``(fixed jaw (x, y), unit direction from the
+    fixed jaw to the moving one)``. Across its width from either side; or, when the direction
+    of the width is not known, along the line from the base with the fixed jaw on the base side."""
+    if det.axis is None:
+        ax, ay = sag._pan_axis_xy(_kin())
+        out = (det.center - [ax, ay]) / max(float(np.hypot(det.center[0] - ax, det.center[1] - ay)), 1e-9)
+        gaps = [out]
+    else:
+        gaps = [np.asarray(det.axis, float), -np.asarray(det.axis, float)]
+    return [(det.center - g * (det.width / 2 + BACK_OFF), g) for g in gaps]
+
+
+def _wrap(a: float) -> float:
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def _aim(kin, target_xy, gap_xy, pitch: float):
+    """``(pan deg, x, roll deg, dz)`` for a ``GraspPlan`` whose tip (the fixed jaw) comes down
+    on ``target_xy`` with the moving jaw in direction ``gap_xy`` from it, as seen from above.
+    None when that needs the wrist rolled to within ``ROLL_MARGIN`` of a limit.
+
+    Rolling the wrist turns the jaws but also carries the tip, which sits about 8 mm off the
+    roll axis: sideways, and upward too when the gripper leans. That offset depends only on
+    pitch and roll, so the reach and pan are corrected for it here and ``dz`` is the height
+    to take off what the arm is asked for.
+    """
+    ax, ay = sag._pan_axis_xy(kin)
+
+    def tool(roll):
+        return kin.fk(np.array([0.0, 0.0, 0.0, pitch, roll, sag.PROBE_GRIPPER]))
+
+    T0 = tool(0.0)
+    rho = math.hypot(target_xy[0] - ax, target_xy[1] - ay)
+    bearing = math.atan2(target_xy[1] - ay, target_xy[0] - ax)
+    want = math.atan2(gap_xy[1], gap_xy[0])
+    pan, roll, x, d = -math.degrees(bearing), 0.0, ax + rho, np.zeros(3)
+    for _ in range(8):
+        # Positive pan swings the tip toward -y, so the gap's heading before the pan is turned
+        # back by it. The heading follows the roll about one for one (0.77 to 1.3 when leaning).
+        for _ in range(30):
+            T = tool(roll)
+            err = _wrap(want + math.radians(pan) - math.atan2(-T[1, 0], -T[0, 0]))
+            if abs(err) < 1e-5:
+                break
+            roll += 0.75 * math.degrees(err)
+        roll = math.degrees(_wrap(math.radians(roll)))
+        d = tool(roll)[:3, 3] - T0[:3, 3]
+        side = d[1] - ay
+        if abs(side) >= rho:
+            return None
+        x = ax + math.sqrt(rho ** 2 - side ** 2) - d[0]
+        pan = -math.degrees(bearing - math.atan2(side, x + d[0] - ax))
+    lo, hi = kin.joint_limits_deg()[4]
+    if not lo + ROLL_MARGIN <= roll <= hi - ROLL_MARGIN:
+        return None
+    return pan, x, roll, float(d[2])
+
+
 def plan_grasp(det: Detection, kin=None, *, hover: float = 0.06, mat_z: float = MAT_Z) -> GraspPlan:
-    """Gripper straight down with the fixed jaw just behind the object (base side) and the
-    moving jaw open all the way in front of it, down, close onto it, lift."""
+    """Gripper straight down with the wrist turned so the jaws close across the object's width:
+    the fixed jaw just clear of one side, the moving jaw open all the way past the other,
+    down, close onto it, lift."""
     kin = kin or _kin()
     if det.problem:
         raise ValueError(f"Cannot pick this: {det.problem}.")
-    ax, ay = sag._pan_axis_xy(kin)
-    # Positive pan swings the tip toward -y on this arm.
-    pan = -math.degrees(math.atan2(det.center[1] - ay, det.center[0] - ax))
     # Hold it at half height (at most 30 mm up); the gripping pads sit about 10 mm above the
     # jaw's end, which never comes closer than 3 mm to the mat.
     jaw_end = mat_z + max(0.003, min(det.height / 2, 0.03) - 0.010)
-    tip_reach = det.reach - det.width / 2 - BACK_OFF
-    x = ax + tip_reach
     # Straight down if the arm can; otherwise lean the gripper forward just enough to get there.
     # Close to the base the arm cannot hover as high, so lower hover heights are tried too
-    # (never less than 15 mm above the object).
+    # (never less than 15 mm above the object). Of the two sides the fixed jaw can go, the one
+    # needing less wrist roll is tried first.
     hovers = [h for h in (hover, 0.05, 0.04) if h >= det.height + 0.015] or [hover]
+    sides = _jaw_sides(det)
     for pitch in PITCHES:
         z_grasp = jaw_end + sag.JAW_PAST_TIP * math.sin(math.radians(pitch))
-        for h in hovers:
-            if all(sag.solve_down(kin, x, z, pitch=pitch) is not None for z in (mat_z + h, z_grasp)):
-                return GraspPlan(pan, x, mat_z + h, z_grasp, pitch=pitch)
-    raise ValueError(f"The arm cannot get its gripper to {tip_reach * 100:.0f} cm reach at any tilt.")
+        aims = [a for a in (_aim(kin, f, g, pitch) for f, g in sides) if a is not None]
+        for pan, x, roll, dz in sorted(aims, key=lambda a: abs(a[2])):
+            for h in hovers:
+                if all(sag.solve_down(kin, x, z - dz, pitch=pitch) is not None for z in (mat_z + h, z_grasp)):
+                    return GraspPlan(pan, x, mat_z + h, z_grasp, pitch=pitch, roll=roll, dz=dz)
+    ax, ay = sag._pan_axis_xy(kin)
+    reach = min(math.hypot(f[0] - ax, f[1] - ay) for f, _ in sides)
+    raise ValueError(f"The arm cannot get its gripper to {reach * 100:.0f} cm reach at any tilt.")
 
 
 def _pose(kin, plan: GraspPlan, z: float, grip: float, seed=None) -> np.ndarray:
-    q = sag.solve_down(kin, plan.x, z, pitch=plan.pitch, seed=seed)
-    q[0], q[5] = plan.pan, grip
+    q = sag.solve_down(kin, plan.x, z - plan.dz, pitch=plan.pitch, seed=seed)
+    q[0], q[4], q[5] = plan.pan, plan.roll, grip
     return q
 
 

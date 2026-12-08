@@ -296,7 +296,11 @@ it), so expect up to a centimetre of error; dark objects on the dark mat are inv
 workspace is the ring of mat the gripper reaches (tip 10.5 to 34.5 cm from the pan axis,
 straight down when it can, leaning forward when the object is further out), cut at the mat's
 right edge; objects wider than 55 mm are refused; two objects one
-behind the other merge into one; the jaws always open across the line from base to object.
+behind the other merge into one. The wrist turns so the jaws close across the width the
+camera measures (the magenta line on the dashboard picture), with the fixed jaw on whichever
+side needs less wrist roll. How deep an object runs along the camera's line of sight is not
+seen, so it is guessed to be as deep as it is wide, and a long object lying across the view
+reads as too wide.
 
 ## Clearing the mat (`dume cleanup`)
 
